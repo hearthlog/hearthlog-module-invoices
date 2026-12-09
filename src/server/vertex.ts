@@ -14,7 +14,7 @@ import type { ExtractedInvoice } from '../invoices/extraction/types.js';
  * JSON. Authentication is either an express-mode API key or a service account.
  */
 
-const DEFAULT_MODEL = 'gemini-3.8-flash';
+const DEFAULT_MODEL = 'gemini-4-hydrogen';
 const DEFAULT_LOCATION = 'global';
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const OAUTH_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
