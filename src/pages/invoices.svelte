@@ -710,7 +710,7 @@
     {/snippet}
     <PageHeader
         title="Invoices"
-        class="max-md:sr-only"
+        class="invoice-page-head max-md:sr-only"
         sidebarTabs
         sticky
         tabs={invoiceTabs}
@@ -722,7 +722,7 @@
                     <IconPlus class="h-4 w-4" />
                     New invoice
                 </Button>
-                <Button class="hidden lg:inline-flex" variant="secondary" aria-label="Import invoice" onclick={startImportInvoice}>
+                <Button class="hidden lg:inline-flex" variant="ghost" aria-label="Import invoice" onclick={startImportInvoice}>
                     <IconUpload class="h-4 w-4" />
                     Import invoice
                 </Button>
