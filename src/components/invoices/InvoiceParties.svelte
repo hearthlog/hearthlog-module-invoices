@@ -351,9 +351,9 @@
                 <IconSearch class="h-4 w-4 shrink-0" />
                 <input id="party-search" type="search" aria-label="Search parties" placeholder="Name, IČO, city…" bind:value={search} class="min-w-0 flex-1 bg-transparent text-sm text-[var(--stor-ink)] outline-none placeholder:text-[var(--stor-muted-text)]" />
             </label>
-            <div class="stor-segmented-control flex items-center" role="group" aria-label="Show parties used as">
+            <div class="stor-segmented-control flex items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:rounded-2xl" role="group" aria-label="Show parties used as">
                 {#each SCOPES as entry (entry.id)}
-                    <button type="button" aria-pressed={scope === entry.id} onclick={() => (scope = entry.id)} class="stor-segmented-option whitespace-nowrap">
+                    <button type="button" aria-pressed={scope === entry.id} onclick={() => (scope = entry.id)} class="stor-segmented-option whitespace-nowrap max-sm:rounded-xl max-sm:px-1">
                         {entry.label}<span class="stor-tab-count ml-1.5">{scopeCounts[entry.id]}</span>
                     </button>
                 {/each}

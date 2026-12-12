@@ -760,7 +760,7 @@
         {/if}
         {#if !hasFilters && totalCount === 0 && onCreate}
             <CommandOnly>
-                <Button onclick={onCreate}>{createLabel}</Button>
+                <Button variant="secondary" onclick={onCreate}>{createLabel}</Button>
                 {#if onImport}<Button variant="secondary" onclick={onImport}>Import PDF</Button>{/if}
             </CommandOnly>
         {/if}
@@ -799,7 +799,7 @@
                     <th scope="col" class="px-3 pb-2 pt-0 align-bottom text-right">Actions</th>
                 </tr>
             </thead>
-            <tbody class="">
+            <tbody class="stor-data-rows">
                 {#each rowGroups as group (group.key)}
                     {#if group.title}
                         <tr class="h-12" aria-hidden="true">
@@ -812,7 +812,7 @@
                         </tr>
                     {/if}
                     {#each group.rows as row (row.id)}
-                    <tr class="group h-[62px] transition-colors hover:bg-[var(--stor-surface-muted)]/70 {isRowSelected(row.id) || activeId === row.id ? 'bg-[var(--stor-accent-soft)]' : ''}">
+                    <tr class="group transition-colors hover:bg-[var(--stor-surface-muted)]/70 {isRowSelected(row.id) || activeId === row.id ? 'bg-[var(--stor-accent-soft)]' : ''}">
                         <td class="px-3 py-2"><input type="checkbox" aria-label={`Select invoice ${row.invoiceNumber}`} checked={isRowSelected(row.id)} onchange={() => toggleRow(row.id)} /></td>
                         <td class="max-w-[18rem] px-3 py-2"><button type="button" data-invoice-open={row.id} aria-current={activeId === row.id ? 'true' : undefined} aria-label={`${tableLabel === 'Invoices' ? 'View invoice' : 'View received invoice'} ${row.invoiceNumber}`} onclick={() => onSelect(row)} class="group/party flex w-full max-w-full items-center gap-3 text-left"><span class="stor-monogram" aria-hidden="true">{partyInitials(row.party || row.invoiceNumber) || '·'}</span><span class="flex min-w-0 flex-col">{#if row.party}<span class="truncate font-medium text-[var(--stor-ink)] group-hover/party:underline group-hover/party:decoration-[var(--stor-border-strong)] group-hover/party:underline-offset-4">{row.party}</span><span class="truncate text-xs tabular-nums text-[var(--stor-muted-text)]">{row.invoiceNumber}{#if row.storageStatus !== null && storageLabel && row.storageStatus !== 'uploaded'}<span class="text-[var(--stor-warning)]"> · {storageLabel(row.storageStatus)}</span>{/if}</span>{:else}<span class="truncate font-medium tabular-nums text-[var(--stor-ink)] group-hover/party:underline">{row.invoiceNumber}</span><span class="truncate text-xs text-[var(--stor-muted-text)]">No {partyLabel.toLocaleLowerCase()}</span>{/if}</span></button></td>
                         <td class="whitespace-nowrap px-3 py-2 tabular-nums">{formatInvoiceDate(row.issued)}</td>

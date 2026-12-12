@@ -53,7 +53,7 @@
     {#if overview}
         {@const unit = overview.currency === "CZK" ? "Kč" : overview.currency}
         <!-- Three figures in one row at every width; phones keep them in the sheet behind the top bar's figure. -->
-        <section class="stor-panel grid {sheet ? 'grid-cols-1 gap-4 p-[var(--stor-panel-padding)] shadow-none' : 'grid-cols-3 px-1 py-3 max-md:hidden sm:p-[var(--stor-panel-padding)]'}" aria-label="Invoice summary">
+        <section class="stor-summary grid {sheet ? 'grid-cols-1 gap-4 p-[var(--stor-panel-padding)] shadow-none' : 'grid-cols-3 px-[var(--stor-panel-padding)] py-2 max-md:hidden'}" aria-label="Invoice summary">
             <div class="min-w-0 {sheet ? '' : 'px-3 sm:pl-0 sm:pr-6'}">
                 <Metric label="Outstanding" detail={`${formatNumber(overview.outstandingCount)} ${overview.outstandingCount === 1 ? "invoice" : "invoices"}`}>
                     <Amount value={overview.outstanding} {unit} />
