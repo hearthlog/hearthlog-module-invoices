@@ -144,12 +144,6 @@
         );
     }
 
-    function selectInvoiceTab(tab: 'issued' | 'received' | 'analytics' | 'parties') {
-        uploadRequested = 0;
-        // Each direction has its own rows and filters, and the selected invoice
-        // belongs to the current direction only.
-        navigateInvoices({ tab, invoice: null, view: 'details' }, 'push');
-    }
 
     // --- Selection & view state (kept in the URL) ---
     // `invoice` selects the row shown in the detail drawer and `view` switches
@@ -698,22 +692,11 @@
 <CommandOnly onUnavailable={closeCommandUi} />
 
 <div class="stor-refined stor-page w-full p-2.5 sm:p-3">
-    {#snippet invoiceTabs()}
-        <Tabs.Root value={invoiceTab} onValueChange={(value) => selectInvoiceTab(value as 'issued' | 'received' | 'analytics' | 'parties')}>
-            <Tabs.List class="stor-page-tabs stor-primary-tabs mobile-scroll flex max-w-full items-center overflow-x-auto" aria-label="Invoice sections" {@attach tabIndicator}>
-                <Tabs.Trigger value="issued" class="stor-page-tab">Issued</Tabs.Trigger>
-                <Tabs.Trigger value="received" class="stor-page-tab">Received</Tabs.Trigger>
-                <Tabs.Trigger value="analytics" class="stor-page-tab">Analytics</Tabs.Trigger>
-                <Tabs.Trigger value="parties" class="stor-page-tab">Parties</Tabs.Trigger>
-            </Tabs.List>
-        </Tabs.Root>
-    {/snippet}
+    <!-- PageHeader draws Issued · Received · Analytics · Parties from the manifest. -->
     <PageHeader
         title="Invoices"
         class="invoice-page-head max-md:sr-only"
-        sidebarTabs
         sticky
-        tabs={invoiceTabs}
     >
         <!-- Below lg these actions float at the thumb's corner instead of taking a row above the list. -->
         <CommandOnly>
