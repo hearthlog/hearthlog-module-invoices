@@ -1,30 +1,37 @@
 <script lang="ts">
+    import IconClose from "~icons/mdi/close";
     import IconPlus from "~icons/mdi/plus";
     import IconUpload from "~icons/mdi/upload-outline";
-    import { PageHeader } from "@hearthlog/sdk/ui";
-    import { Button } from "@hearthlog/sdk/ui";
-    import { MobilePageAction } from "@hearthlog/sdk/ui";
-    import { tabIndicator } from "@hearthlog/sdk/ui";
-    import { Drawer } from "@hearthlog/sdk/ui";
-    import { providePageResource } from "@hearthlog/sdk/runtime";
-    import { PageDataStatus } from "@hearthlog/sdk/ui";
-    import { executeLocalCommand } from "@hearthlog/sdk/data";
+    import {
+        Button,
+        CommandConfirmDialog,
+        CommandOnly,
+        Drawer,
+        MobilePageAction,
+        PageDataStatus,
+        PageHeader,
+        PageSheet,
+        SegmentedControl,
+    } from "@hearthlog/sdk/ui";
+    import {
+        appClock,
+        notify,
+        providePageResource,
+        refreshPageData as invalidate,
+        runCommandAction as runWorkspaceCommandAction,
+    } from "@hearthlog/sdk/runtime";
+    import { executeLocalCommand, queryDatabase, type ExtendedAppEvent } from "@hearthlog/sdk/data";
     import { browser } from '$app/env';
     import { goto } from "$app/navigation";
-    import { refreshPageData as invalidate } from "@hearthlog/sdk/runtime";
     import { page } from "$app/state";
-    import { Tabs } from "bits-ui";
+    import { MediaQuery } from 'svelte/reactivity';
     import type { Invoice } from "../data/invoices.js";
-    import { queryDatabase } from "@hearthlog/sdk/data";
-    import { CommandConfirmDialog } from "@hearthlog/sdk/ui";
-    import { CommandOnly } from "@hearthlog/sdk/ui";
-    import InvoiceDrawer, {
-        type InvoiceDraft,
-    } from "../components/invoices/InvoiceDrawer.svelte";
+    import InvoiceDrawer, { type InvoiceDraft } from "../components/invoices/InvoiceDrawer.svelte";
     import InvoiceActionsMenu from "../components/invoices/InvoiceActionsMenu.svelte";
     import InvoiceDetailPanel from "../components/invoices/InvoiceDetailPanel.svelte";
     import InvoiceListPanel from "../components/invoices/InvoiceListPanel.svelte";
     import InvoiceOverview from "../components/invoices/InvoiceOverview.svelte";
+    import ReceivedGlance from "../components/invoices/ReceivedGlance.svelte";
     import InvoicePdfViewer from "../components/invoices/InvoicePdfViewer.svelte";
     import ReceivedInvoices from "../components/invoices/ReceivedInvoices.svelte";
     import InvoiceParties from "../components/invoices/InvoiceParties.svelte";
@@ -38,7 +45,6 @@
     } from "../invoices/document.js";
     import { isInvoiceOverdue, invoiceToday } from "../invoices/filters.js";
     import { emptyInvoiceFilters, type InvoiceListRow, type InvoiceSelection } from "../invoices/list-contracts.js";
-    import type { ExtendedAppEvent } from '@hearthlog/sdk/data';
     import type { InvoicePartyDraft } from '../components/invoices/InvoicePartyForm.svelte';
     import { invoiceRouteState, navigateInvoices } from '../invoices/url.js';
     import { queueInvoicePdfDeletion } from '../api/invoice-pdf-cache.js';
@@ -60,33 +66,29 @@
         type DuplicateInvoice,
         type DuplicateTarget,
     } from '../invoices/duplicates.js';
-    import { notify } from '@hearthlog/sdk/runtime';
-    import { appClock } from '@hearthlog/sdk/runtime';
-    import { MediaQuery } from 'svelte/reactivity';
-    import {
-        runCommandAction as runWorkspaceCommandAction,
-    } from '@hearthlog/sdk/runtime';
 
     let { data: routeData } = $props();
     const resource = $derived(routeData.pageResource);
     const data = $derived(resource.data);
     providePageResource(() => resource);
+
     function runCommandAction(action: () => void): boolean {
         return !resource.loading && runWorkspaceCommandAction(action);
     }
 
     const invoiceTab = $derived(invoiceRouteState().tab);
     const today = $derived(invoiceToday(appClock.now()));
-    let uploadRequested = $state(0);
+    const phone = new MediaQuery('max-width: 767px');
+    const wide = new MediaQuery('min-width: 1160px');
 
-    // The directory keeps merged aliases so old invoice references resolve;
-    // pickers and listings filter to the active records, while resolution and
-    // the party panel still see the aliases.
+    let issuedListRef = $state<ReturnType<typeof InvoiceListPanel>>();
+    let receivedRef = $state<ReturnType<typeof ReceivedInvoices>>();
+    let uploadRequested = $state(0);
+    let partyCreateRequested = $state(0);
+
     let parties = $derived<InvoicePartySource[]>(data.parties || []);
     const activeDirectory = $derived(activeParties(parties));
 
-    // Existing invoices the current save would duplicate; resolved by the
-    // confirmation dialog before the command is dispatched.
     let duplicatePrompt = $state<{
         matches: DuplicateInvoice[];
         resolve: (proceed: boolean) => void;
@@ -104,16 +106,12 @@
         prompt?.resolve(proceed);
     }
 
-    // A new party that matches an existing directory record; the dialog offers
-    // "Use existing" (confirm), "Create anyway" (alternate) or cancel.
     let partyMatchPrompt = $state<{
         match: InvoicePartySource;
         resolve: (choice: "existing" | "create" | "cancel") => void;
     } | null>(null);
 
-    function promptPartyMatch(
-        match: InvoicePartySource,
-    ): Promise<"existing" | "create" | "cancel"> {
+    function promptPartyMatch(match: InvoicePartySource): Promise<"existing" | "create" | "cancel"> {
         return new Promise((resolve) => {
             partyMatchPrompt = { match, resolve };
         });
@@ -125,37 +123,19 @@
         prompt?.resolve(choice);
     }
 
-    /**
-     * Existing issued invoices that share this save's number; the counterparty
-     * is narrowed in memory because stored names and IČOs are free-form and
-     * the normalized number is only the coarse lookup.
-     */
-    async function findIssuedDuplicates(
-        target: DuplicateTarget,
-    ): Promise<DuplicateInvoice[]> {
+    async function findIssuedDuplicates(target: DuplicateTarget): Promise<DuplicateInvoice[]> {
         const number = normalizeInvoiceNumber(target.invoiceNumber);
         if (!number) return [];
-        const rows = await queryDatabase((repositories) =>
-            repositories.invoices.findInvoicesByNumber(number),
-        );
+        const rows = await queryDatabase((repositories) => repositories.invoices.findInvoicesByNumber(number));
         return findDuplicates(
             { ...target, invoiceNumber: number },
             rows.map((row) => issuedDuplicateCandidate(row, parties)),
         );
     }
 
-
-    // --- Selection & view state (kept in the URL) ---
-    // `invoice` selects the row shown in the detail drawer and `view` switches
-    // between its details and the rendered PDF, so both survive reloads and
-    // the browser Back button.
     const selectedInvoiceId = $derived(invoiceRouteState().invoice);
     const invoiceView = $derived(invoiceRouteState().view);
 
-    // --- The drawer reads one whole record ---
-    // The list carries a SQL projection, so the selected invoice is read by id
-    // and cached for instant re-opening. A plain Map keeps the cache out of
-    // reactivity so filling it cannot retrigger the effect that reads it.
     const invoiceCache = new Map<string, Invoice>();
     let selectedInvoice = $state<Invoice | null>(null);
 
@@ -174,7 +154,6 @@
             selectedInvoice = null;
             return;
         }
-        // Paint the cached copy, then refresh it so an edit is reflected.
         selectedInvoice = invoiceCache.get(id) ?? null;
         let cancelled = false;
         loadInvoice(id, { refresh: true })
@@ -188,18 +167,11 @@
         };
     });
 
-    /**
-     * Select an invoice for the detail drawer. Tapping a row pushes history so
-     * Back returns to the list; switching between rows replaces it. Switching
-     * to another invoice always resets the drawer to its details.
-     */
     function selectInvoice(
         row: InvoiceListRow,
         options: { view?: "details" | "pdf"; history?: "push" | "replace" } = {},
     ): void {
-        const history =
-            options.history ??
-            (selectedInvoiceId === null ? "push" : "replace");
+        const history = options.history ?? (selectedInvoiceId === null ? "push" : "replace");
         navigateInvoices({ invoice: row.id, view: options.view ?? "details" }, history);
     }
 
@@ -222,15 +194,12 @@
     let editingInvoice = $state<Invoice | null>(null);
     let cloningInvoice = $state<Invoice | null>(null);
 
-    // --- Confirm Dialog ---
     let showConfirmDialog = $state(false);
     let confirmTitle = $state('Delete invoice?');
     let confirmMessage = $state("");
     let confirmAction = $state<(() => Promise<void>) | null>(null);
 
     async function saveInvoice(draft: InvoiceDraft) {
-        // Warn before saving a record that would repeat an existing invoice
-        // number for the same customer; the user can still save it again.
         const snapshotCustomer = partyIdentityFromSnapshot(draft.customerSnapshot);
         const directoryCustomer = draft.customerId
             ? parties.find((party) => party.id === draft.customerId)
@@ -242,25 +211,18 @@
             partyIco: snapshotCustomer.ico || directoryCustomer?.ico,
         });
 
-        if (duplicateMatches.length && !await promptDuplicate(duplicateMatches)) return;
+        if (duplicateMatches.length && !(await promptDuplicate(duplicateMatches))) return;
 
         const amount = draft.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
         const invoiceId = editingInvoice?.id ?? crypto.randomUUID();
-        // The due date is not entered directly: the form collects a payment
-        // term in days from the issue date and the date is derived here.
         const dueDate = invoiceDueDate(draft.issueDate, draft.paymentTermDays);
         const documentFields = {
             document_state: draft.documentState,
-            // Document identity is internal plumbing, not form input: the
-            // invoice id is a UUID and the renderer derives a stable document
-            // UUID from it. Preserve an existing UUID/reference on edit.
             document_uuid: editingInvoice?.document_uuid || invoiceId,
             vat_applicable: draft.vatApplicable ? draft.vatApplicable === "true" : null,
             electronic_agreement_reference: editingInvoice?.electronic_agreement_reference ?? "",
             supplier_snapshot: draft.supplierSnapshot ?? "",
             customer_snapshot: draft.customerSnapshot ?? "",
-            // Payment instructions come from the supplier account when the
-            // document is rendered; clear any legacy per-invoice snapshot.
             payment_snapshot: "",
         };
         try {
@@ -277,13 +239,9 @@
                         supplier_id: draft.supplierId,
                         customer_id: draft.customerId,
                         description: draft.description,
-                        issue_date: new Date(
-                            `${draft.issueDate}T12:00:00`,
-                        ).toISOString(),
+                        issue_date: new Date(`${draft.issueDate}T12:00:00`).toISOString(),
                         due_date: new Date(`${dueDate}T12:00:00`).toISOString(),
-                        tax_point_date: new Date(
-                            `${draft.taxPointDate}T12:00:00`,
-                        ).toISOString(),
+                        tax_point_date: new Date(`${draft.taxPointDate}T12:00:00`).toISOString(),
                         items: JSON.stringify(draft.items),
                     },
                 });
@@ -296,8 +254,6 @@
             const wasClone = cloningInvoice !== null;
             const attachment = draft.import ?? null;
             const queuedScopes: Array<Awaited<ReturnType<typeof queueIssuedPdf>>> = [];
-            // Imported originals are queued before the command so a failed save
-            // can discard them again; the ids are part of the invoice record.
             const importFields = attachment
                 ? {
                       file_id: crypto.randomUUID(),
@@ -337,14 +293,9 @@
                         supplier_id: draft.supplierId,
                         customer_id: draft.customerId,
                         description: draft.description,
-                        issue_date: new Date(
-                            `${draft.issueDate}T12:00:00`,
-                        ).toISOString(),
+                        issue_date: new Date(`${draft.issueDate}T12:00:00`).toISOString(),
                         due_date: new Date(`${dueDate}T12:00:00`).toISOString(),
-                        tax_point_date: new Date(
-                            `${draft.taxPointDate}T12:00:00`,
-                        ).toISOString(),
-                        // An imported document was already issued elsewhere.
+                        tax_point_date: new Date(`${draft.taxPointDate}T12:00:00`).toISOString(),
                         status: attachment ? "sent" : "draft",
                         items: JSON.stringify(draft.items),
                     },
@@ -355,13 +306,7 @@
                 isImportingInvoice = false;
                 cloningInvoice = null;
                 if (attachment) void runIssuedFileUploads();
-                notify.success(
-                    attachment
-                        ? "Invoice imported"
-                        : wasClone
-                          ? "Invoice cloned"
-                          : "Invoice created",
-                );
+                notify.success(attachment ? "Invoice imported" : wasClone ? "Invoice cloned" : "Invoice created");
             } catch (error) {
                 for (const scope of queuedScopes) await discardQueuedIssuedFile(scope);
                 throw error;
@@ -377,7 +322,6 @@
         }
     }
 
-    /** Command payload fields: a stored NULL becomes an explicit empty string. */
     function partyPayload(draft: InvoicePartyDraft) {
         return {
             name: draft.name,
@@ -391,14 +335,8 @@
         };
     }
 
-    async function createParty(
-        draft: InvoicePartyDraft,
-    ): Promise<{ id: string; name: string } | null> {
-        const match = findPartyMatch(activeDirectory, {
-            id: draft.id || null,
-            name: draft.name,
-            ico: draft.ico,
-        });
+    async function createParty(draft: InvoicePartyDraft): Promise<{ id: string; name: string } | null> {
+        const match = findPartyMatch(activeDirectory, { id: draft.id || null, name: draft.name, ico: draft.ico });
         if (match) {
             const choice = await promptPartyMatch(match);
             if (choice === "cancel") return null;
@@ -409,7 +347,6 @@
             id: crypto.randomUUID(),
             type: "INVOICEPARTY_ADDED",
             timestamp: Date.now(),
-            // Keep the generated id: the draft carries the editor's empty id.
             payload: { id, ...partyPayload(draft) },
         });
         await invalidate("app:invoices");
@@ -417,10 +354,7 @@
         return { id, name: draft.name };
     }
 
-    /** Directory edits do not rewrite issued documents; snapshots stay put. */
-    async function updateParty(
-        draft: InvoicePartyDraft,
-    ): Promise<{ id: string; name: string } | null> {
+    async function updateParty(draft: InvoicePartyDraft): Promise<{ id: string; name: string } | null> {
         if (!draft.id) return null;
         try {
             await executeLocalCommand({
@@ -438,17 +372,8 @@
         }
     }
 
-    /**
-     * Resolve a party snapshot for a status change. A missing or invalid
-     * stored snapshot falls back to the current directory; never write a
-     * literal "null" snapshot, which would block later document export.
-     */
-    function resolvePartyForIssue(
-        invoice: Invoice,
-        role: "supplier" | "customer",
-    ): InvoicePartySource | null {
-        const id =
-            role === "supplier" ? invoice.supplier_id : invoice.customer_id;
+    function resolvePartyForIssue(invoice: Invoice, role: "supplier" | "customer"): InvoicePartySource | null {
+        const id = role === "supplier" ? invoice.supplier_id : invoice.customer_id;
         try {
             return resolveInvoiceParty(invoice, parties, role) ?? null;
         } catch {
@@ -459,12 +384,8 @@
     async function handleUpdateStatus(invoice: Invoice, newStatus: string) {
         try {
             const issuing = newStatus !== "draft";
-            const supplier = issuing
-                ? resolvePartyForIssue(invoice, "supplier")
-                : null;
-            const customer = issuing
-                ? resolvePartyForIssue(invoice, "customer")
-                : null;
+            const supplier = issuing ? resolvePartyForIssue(invoice, "supplier") : null;
+            const customer = issuing ? resolvePartyForIssue(invoice, "customer") : null;
             await executeLocalCommand({
                 id: crypto.randomUUID(),
                 type: "INVOICE_UPDATED",
@@ -472,17 +393,16 @@
                 payload: {
                     id: invoice.id,
                     status: newStatus,
-                    ...issuing
+                    ...(issuing
                         ? {
-                            document_state: "issued",
-                            document_uuid: invoice.document_uuid || invoice.id,
-                            ...supplier ? { supplier_snapshot: JSON.stringify(supplier) } : {},
-                            ...customer ? { customer_snapshot: JSON.stringify(customer) } : {}
-                        }
-                        : {}
-                }
+                              document_state: "issued",
+                              document_uuid: invoice.document_uuid || invoice.id,
+                              ...(supplier ? { supplier_snapshot: JSON.stringify(supplier) } : {}),
+                              ...(customer ? { customer_snapshot: JSON.stringify(customer) } : {}),
+                          }
+                        : {}),
+                },
             });
-
             await invalidate("app:invoices");
             notify.success(`Invoice marked ${newStatus}`);
         } catch (error) {
@@ -491,7 +411,6 @@
         }
     }
 
-    /** Resolves a selection to ids in SQL, so acting on a filtered set needs no loaded rows. */
     async function resolveSelectionIds(selection: InvoiceSelection): Promise<string[]> {
         return queryDatabase((repositories) =>
             repositories.invoices.querySelectionIds({
@@ -525,9 +444,9 @@
                         status: 'paid',
                         document_state: 'issued',
                         document_uuid: invoice.document_uuid || invoice.id,
-                        ...supplier ? { supplier_snapshot: JSON.stringify(supplier) } : {},
-                        ...customer ? { customer_snapshot: JSON.stringify(customer) } : {}
-                    }
+                        ...(supplier ? { supplier_snapshot: JSON.stringify(supplier) } : {}),
+                        ...(customer ? { customer_snapshot: JSON.stringify(customer) } : {}),
+                    },
                 };
             }) as ExtendedAppEvent[];
             await executeLocalCommand(events);
@@ -555,7 +474,6 @@
         cloningInvoice = invoice;
     }
 
-    /** The list only knows a row, so the editor reads the whole record first. */
     async function startEditRow(row: InvoiceListRow): Promise<void> {
         const invoice = await loadInvoice(row.id);
         if (invoice) startEdit(invoice);
@@ -566,7 +484,6 @@
         if (invoice) startClone(invoice);
     }
 
-    /** Resolves a selection and what removing it does, so a dialog or the dock's own confirm can run it. */
     async function prepareRemoval(selection: InvoiceSelection) {
         const ids = await resolveSelectionIds(selection);
         if (!ids.length) return null;
@@ -591,7 +508,6 @@
         return { ids, numbers, run };
     }
 
-    /** Row and drawer actions ask in a dialog. */
     async function requestRemoveMany(selection: InvoiceSelection): Promise<void> {
         const removal = await prepareRemoval(selection);
         if (!removal) return;
@@ -604,7 +520,6 @@
         showConfirmDialog = true;
     }
 
-    /** The selection dock has already asked, so this removes straight away. */
     async function removeConfirmed(selection: InvoiceSelection): Promise<void> {
         try {
             await (await prepareRemoval(selection))?.run();
@@ -642,9 +557,7 @@
     }
 
     async function handleConfirm() {
-        if (confirmAction) {
-            await confirmAction();
-        }
+        if (confirmAction) await confirmAction();
         showConfirmDialog = false;
         confirmAction = null;
     }
@@ -655,14 +568,11 @@
     }
 
     $effect(() => {
-        if (resource.loading) return;
-        if (!browser) return;
+        if (resource.loading || !browser) return;
         if (page.url.searchParams.get("newInvoice") !== "1") return;
         if (handledNewInvoiceUrl === page.url.href) return;
-
-        if (!runCommandAction(() => isAddingInvoice = true)) return;
+        if (!runCommandAction(() => (isAddingInvoice = true))) return;
         handledNewInvoiceUrl = page.url.href;
-
         const nextUrl = new URL(page.url);
         nextUrl.searchParams.delete("newInvoice");
         const query = nextUrl.searchParams.toString();
@@ -671,10 +581,6 @@
             replace: true,
         });
     });
-
-
-    // Phones keep an invoice's actions under its amount, so the sheet needs no footer.
-    const phone = new MediaQuery('max-width: 767px');
 
     function startNewInvoice(): void {
         isImportingInvoice = false;
@@ -685,82 +591,137 @@
         isAddingInvoice = false;
         isImportingInvoice = true;
     }
+
+    function handleWindowKeydown(event: KeyboardEvent): void {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+        if (isAddingInvoice || isImportingInvoice || editingInvoice || cloningInvoice || showConfirmDialog) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']")) return;
+        if (event.key.toLowerCase() === 'n') {
+            event.preventDefault();
+            if (invoiceTab === 'issued') runCommandAction(startNewInvoice);
+            else if (invoiceTab === 'received') runCommandAction(() => (uploadRequested += 1));
+            else if (invoiceTab === 'parties') runCommandAction(() => (partyCreateRequested += 1));
+        }
+    }
+
+    const invoiceFormOpen = $derived(isAddingInvoice || isImportingInvoice || !!editingInvoice || !!cloningInvoice);
+    const showIssuedBeside = $derived(invoiceTab === 'issued' && wide.current && selectedInvoiceId !== null && !invoiceFormOpen);
+    const showIssuedDrawer = $derived(invoiceTab === 'issued' && !wide.current && selectedInvoiceId !== null && !invoiceFormOpen);
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
 <svelte:head><title>Invoices | stor</title></svelte:head>
-<PageDataStatus resource={resource} />
+<PageDataStatus {resource} />
 <CommandOnly onUnavailable={closeCommandUi} />
 
-<div class="stor-refined stor-page w-full p-2.5 sm:p-3">
-    <!-- PageHeader draws Issued · Received · Analytics · Parties from the manifest. -->
-    <PageHeader
-        title="Invoices"
-        class="invoice-page-head max-md:sr-only"
-        sticky
-    >
-        <!-- Below lg these actions float at the thumb's corner instead of taking a row above the list. -->
+<div class="stor-sheet-page stor-sheet-page-fill">
+    <PageHeader title="Invoices" class="stor-module-header max-md:sr-only">
+        {#if invoiceTab === 'issued'}
+            <InvoiceOverview
+                {today}
+                revision={resource.revision}
+                loading={resource.loading}
+                onFilterOverdue={() => issuedListRef?.applyStatus('overdue')}
+                onFilterOutstanding={() => issuedListRef?.applyStatus('outstanding')}
+            />
+        {:else if invoiceTab === 'received'}
+            <ReceivedGlance
+                {today}
+                revision={resource.revision}
+                loading={resource.loading}
+                onFilterStatus={(status) => receivedRef?.applyStatus(status)}
+                onTypeUntyped={() => receivedRef?.openTypeSheet()}
+            />
+        {/if}
+
         <CommandOnly>
             {#if invoiceTab === 'issued'}
-                <Button class="hidden lg:inline-flex" aria-label="New invoice" data-stor-new shortcut="N" onclick={startNewInvoice}>
-                    <IconPlus class="h-4 w-4" />
-                    New invoice
-                </Button>
                 <Button class="hidden lg:inline-flex" variant="ghost" aria-label="Import invoice" onclick={startImportInvoice}>
-                    <IconUpload class="h-4 w-4" />
-                    Import invoice
+                    <IconUpload class="h-4 w-4" /> Import
+                </Button>
+                <Button class="hidden lg:inline-flex" aria-label="New invoice" data-stor-new shortcut="N" onclick={startNewInvoice}>
+                    <IconPlus class="h-4 w-4" /> New invoice
                 </Button>
             {:else if invoiceTab === 'received'}
-                <Button class="hidden lg:inline-flex" aria-label="Upload invoice" onclick={() => uploadRequested++}>
+                <Button class="hidden lg:inline-flex" aria-label="Upload invoice" data-stor-new shortcut="N" onclick={() => (uploadRequested += 1)}>
                     <IconUpload class="h-4 w-4" /> Upload invoice
+                </Button>
+            {:else if invoiceTab === 'parties'}
+                <Button class="hidden lg:inline-flex" aria-label="Add party" data-stor-new shortcut="N" onclick={() => (partyCreateRequested += 1)}>
+                    <IconPlus class="h-4 w-4" /> Add party
                 </Button>
             {/if}
         </CommandOnly>
     </PageHeader>
 
-    <!-- Both directions stay mounted: switching tabs only toggles visibility,
-         so the list keeps its rows instead of flashing its loading state. -->
+    <!-- Issued tab: single PageSheet with beside split inspector at >= 1160px -->
+    <div class="flex min-h-0 flex-1 flex-col" class:hidden={invoiceTab !== 'issued'}>
+        <PageSheet label="Issued invoices" fullHeight underAction>
+            <div class="stor-inv-split">
+                <div class="stor-inv-main">
+                    <InvoiceListPanel
+                        bind:this={issuedListRef}
+                        {today}
+                        revision={resource.revision}
+                        loading={resource.loading}
+                        selectedId={selectedInvoiceId}
+                        onSelect={selectInvoice}
+                        onEdit={(row) => void startEditRow(row)}
+                        onClone={(row) => void startCloneRow(row)}
+                        onRemove={(row) => void requestRemoveMany({ ids: [row.id], filters: emptyInvoiceFilters(), excludedIds: [], rows: [row], count: 1, pageRows: 1 })}
+                        onViewPdf={showInvoicePdf}
+                        onMarkPaid={markInvoicesPaid}
+                        onDelete={(selection) => void removeConfirmed(selection)}
+                        onCreate={startNewInvoice}
+                        onImport={startImportInvoice}
+                    />
+                </div>
 
-    <div
-        class="flex flex-col gap-[var(--stor-section-gap)]"
-        class:hidden={invoiceTab !== 'issued'}
-    >
-        <InvoiceOverview
-            glance={invoiceTab === 'issued'}
-            today={today}
-            revision={resource.revision}
-            loading={resource.loading}
-        />
-
-        <section
-            class="stor-panel"
-            style:overflow="visible"
-            aria-label="Invoice list"
-        >
-            <InvoiceListPanel
-                today={today}
-                revision={resource.revision}
-                loading={resource.loading}
-                selectedId={selectedInvoiceId}
-                onSelect={selectInvoice}
-                onEdit={(row) => void startEditRow(row)}
-                onClone={(row) => void startCloneRow(row)}
-                onRemove={(row) => void requestRemoveMany({ ids: [row.id], filters: emptyInvoiceFilters(), excludedIds: [], rows: [row], count: 1, pageRows: 1 })}
-                onViewPdf={showInvoicePdf}
-                onMarkPaid={markInvoicesPaid}
-                onDelete={(selection) => void removeConfirmed(selection)}
-                onCreate={() => isAddingInvoice = true}
-                onImport={startImportInvoice}
-            />
-        </section>
+                {#if showIssuedBeside}
+                    <aside class="stor-inv-aside" aria-label="Selected invoice">
+                        <header class="flex items-start justify-between gap-3 px-5 py-4 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
+                            <div class="min-w-0">
+                                <h2 class="truncate text-base font-semibold text-[var(--stor-ink)]">
+                                    {selectedInvoice ? `Invoice ${selectedInvoice.invoice_number}` : 'Invoice'}
+                                </h2>
+                                {#if selectedInvoice}
+                                    <p class="truncate text-xs text-[var(--stor-muted-text)]">
+                                        {resolveInvoiceParty(selectedInvoice, parties, 'customer')?.name ?? 'No customer'}
+                                    </p>
+                                {/if}
+                            </div>
+                            <Button variant="ghost" size="icon" aria-label="Close inspector" onclick={clearInvoiceSelection}>
+                                <IconClose class="h-4 w-4" />
+                            </Button>
+                        </header>
+                        <div class="stor-inv-scroll px-5 py-4">
+                            {#if selectedInvoice}
+                                {@render issuedInspectorBody(selectedInvoice)}
+                            {:else}
+                                <p class="text-sm text-[var(--stor-muted-text)]">Loading invoice…</p>
+                            {/if}
+                        </div>
+                        {#if selectedInvoice}
+                            <footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
+                                {@render invoiceFooter()}
+                            </footer>
+                        {/if}
+                    </aside>
+                {/if}
+            </div>
+        </PageSheet>
     </div>
 
-    <div class:hidden={invoiceTab !== 'received'}>
+    <!-- Received tab stays mounted so switching preserves scroll/filter state -->
+    <div class="flex min-h-0 flex-1 flex-col" class:hidden={invoiceTab !== 'received'}>
         <ReceivedInvoices
-            parties={parties}
-            today={today}
+            bind:this={receivedRef}
+            {parties}
+            {today}
             revision={resource.revision}
             loading={resource.loading}
-            uploadRequested={uploadRequested}
+            {uploadRequested}
         />
     </div>
 
@@ -768,9 +729,10 @@
         <InvoiceAnalytics revision={resource.revision} loading={resource.loading} />
     {:else if invoiceTab === 'parties'}
         <InvoiceParties
-            parties={parties}
+            {parties}
             revision={resource.revision}
             loading={resource.loading}
+            createRequested={partyCreateRequested}
             onCreateParty={createParty}
             onUpdateParty={updateParty}
         />
@@ -779,13 +741,16 @@
 
 {#if invoiceTab === 'issued'}
     <MobilePageAction>
-        <!-- Phones import from the list options; tablets keep the icon beside the pill. -->
         <Button variant="secondary" class="!w-11 !px-0 max-md:hidden" aria-label="Import invoice" onclick={startImportInvoice}><IconUpload class="h-5 w-5" /></Button>
         <Button class="text-[15px]" aria-label="New invoice" onclick={startNewInvoice}><IconPlus class="h-5 w-5" /> <span class="stor-action-label">New invoice</span></Button>
     </MobilePageAction>
 {:else if invoiceTab === 'received'}
     <MobilePageAction>
-        <Button class="text-[15px]" aria-label="Upload invoice" onclick={() => uploadRequested++}><IconUpload class="h-5 w-5" /> <span class="stor-action-label">Upload invoice</span></Button>
+        <Button class="text-[15px]" aria-label="Upload invoice" onclick={() => (uploadRequested += 1)}><IconUpload class="h-5 w-5" /> <span class="stor-action-label">Upload invoice</span></Button>
+    </MobilePageAction>
+{:else if invoiceTab === 'parties'}
+    <MobilePageAction>
+        <Button class="text-[15px]" aria-label="Add party" onclick={() => (partyCreateRequested += 1)}><IconPlus class="h-5 w-5" /> <span class="stor-action-label">Add party</span></Button>
     </MobilePageAction>
 {/if}
 
@@ -815,6 +780,7 @@
         </CommandOnly>
     {/if}
 {/snippet}
+
 {#snippet invoiceMenu(invoice: Invoice)}
     <InvoiceActionsMenu
         label={`invoice ${invoice.invoice_number}`}
@@ -827,50 +793,57 @@
     />
 {/snippet}
 
+{#snippet issuedInspectorBody(invoice: Invoice)}
+    <div class="mb-4 {invoiceView === 'details' ? 'max-md:hidden' : ''}">
+        <SegmentedControl
+            label="Invoice view"
+            size="sm"
+            value={invoiceView}
+            options={[{ value: 'details', label: 'Details' }, { value: 'pdf', label: 'PDF' }]}
+            onChange={(value) => selectInvoiceView(value)}
+        />
+    </div>
+    {#if invoiceView === 'pdf'}
+        <div class="flex h-[65dvh] min-h-[20rem] flex-col overflow-hidden rounded-xl">
+            <InvoicePdfViewer
+                {invoice}
+                {parties}
+                isOverdue={isInvoiceOverdue(invoice, today)}
+                active={invoiceView === 'pdf'}
+            />
+        </div>
+    {:else}
+        <InvoiceDetailPanel
+            {invoice}
+            {parties}
+            onMarkPaid={() => handleUpdateStatus(invoice, 'paid')}
+            onShowPdf={() => selectInvoiceView('pdf')}
+            menu={invoiceMenu}
+        />
+    {/if}
+{/snippet}
+
 <Drawer
-    show={invoiceTab === 'issued' && selectedInvoiceId !== null && !isAddingInvoice && !isImportingInvoice && !editingInvoice && !cloningInvoice}
+    show={showIssuedDrawer}
     title={selectedInvoice ? `Invoice ${selectedInvoice.invoice_number}` : 'Invoice'}
-    description={selectedInvoice
-        ? resolveInvoiceParty(selectedInvoice, parties, 'customer')?.name ?? 'No customer'
-        : ''}
+    description={selectedInvoice ? resolveInvoiceParty(selectedInvoice, parties, 'customer')?.name ?? 'No customer' : ''}
     size="lg"
     onClose={clearInvoiceSelection}
     footer={phone.current ? undefined : invoiceFooter}
 >
     {#if selectedInvoice}
-        {@const invoice = selectedInvoice}
-        <section role="region" aria-label={`Invoice ${invoice.invoice_number}`}>
-            <Tabs.Root value={invoiceView} onValueChange={(value) => selectInvoiceView(value as 'details' | 'pdf')}>
-                <Tabs.List class="stor-page-tabs mb-4 inline-grid grid-cols-2 {invoiceView === 'details' ? 'max-md:hidden' : ''}" aria-label="Invoice view" {@attach tabIndicator}>
-                    <Tabs.Trigger value="details" class="stor-page-tab">Details</Tabs.Trigger>
-                    <Tabs.Trigger value="pdf" class="stor-page-tab">PDF</Tabs.Trigger>
-                </Tabs.List>
-
-                <Tabs.Content value="details"><InvoiceDetailPanel invoice={invoice} parties={parties} onMarkPaid={() => handleUpdateStatus(invoice, 'paid')} onShowPdf={() => selectInvoiceView('pdf')} menu={invoiceMenu} /></Tabs.Content>
-
-                <Tabs.Content value="pdf">
-                    <div class="flex h-[65dvh] min-h-[20rem] flex-col overflow-hidden rounded-xl">
-                        <InvoicePdfViewer
-                            invoice={invoice}
-                            parties={parties}
-                            isOverdue={isInvoiceOverdue(invoice, today)}
-                            active={invoiceView === 'pdf'}
-                        />
-                    </div>
-                </Tabs.Content>
-            </Tabs.Root>
-        </section>
+        {@render issuedInspectorBody(selectedInvoice)}
     {:else}
         <p class="text-sm text-[var(--stor-muted-text)]">Loading invoice…</p>
     {/if}
 </Drawer>
 
 <InvoiceDrawer
-    show={isAddingInvoice || isImportingInvoice || !!editingInvoice || !!cloningInvoice}
+    show={invoiceFormOpen}
     importMode={isImportingInvoice}
     invoice={editingInvoice}
     cloneFrom={cloningInvoice}
-    parties={parties}
+    {parties}
     onClose={closeInvoiceDrawer}
     onSave={saveInvoice}
     onCreateParty={createParty}

@@ -60,7 +60,8 @@
     {
       "path": "/invoices",
       "page": "./src/pages/invoices.svelte",
-      "load": "./src/pages/invoices.ts"
+      "load": "./src/pages/invoices.ts",
+      "fitsScreen": true
     }
   ],
   "calendarIcons": [

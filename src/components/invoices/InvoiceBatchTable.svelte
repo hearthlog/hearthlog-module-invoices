@@ -1,22 +1,22 @@
 <script lang="ts">
     import { MediaQuery } from 'svelte/reactivity';
     import { longPress, phoneHeader } from '@hearthlog/sdk/runtime';
-        import { Modal } from "@hearthlog/sdk/ui";
-    import { ChoiceChips } from "@hearthlog/sdk/ui";
-    import { Select } from "@hearthlog/sdk/ui";
-    import { FoldLine } from "@hearthlog/sdk/ui";
-    import IconChevronRight from '~icons/mdi/chevron-right';
+    import {
+        Button,
+        ChoiceChips,
+        CommandOnly,
+        Drawer,
+        EmptyState,
+        FoldLine,
+        SearchField,
+        SegmentedControl,
+        Select,
+    } from '@hearthlog/sdk/ui';
     import { untrack, type Snippet } from 'svelte';
-    import type { SortingState } from '@tanstack/svelte-table';
     import IconArrowDown from '~icons/mdi/arrow-down';
     import IconArrowUp from '~icons/mdi/arrow-up';
-    import IconUnfoldMore from '~icons/mdi/unfold-more-horizontal';
-    import IconFilter from '~icons/mdi/filter-variant';
     import IconClose from '~icons/mdi/close';
-    import { Drawer } from "@hearthlog/sdk/ui";
-    import { EmptyState } from "@hearthlog/sdk/ui";
-    import { Button } from "@hearthlog/sdk/ui";
-    import { CommandOnly } from "@hearthlog/sdk/ui";
+    import IconFilter from '~icons/mdi/filter-variant';
     import { queryDatabase } from '@hearthlog/sdk/data';
     import type {
         InvoiceListRequest,
@@ -29,9 +29,7 @@
     import InvoiceAmountRange from './InvoiceAmountRange.svelte';
     import InvoiceDateRange from './InvoiceDateRange.svelte';
     import InvoiceSelectionDock from './InvoiceSelectionDock.svelte';
-    import { createInvoiceListColumnHelper, createInvoiceListTable } from '../../invoices/list-table.js';
     import { EXPENSE_TYPES, expenseTypeLabel } from '../../invoices/expense-types.js';
-
     import {
         DEFAULT_INVOICE_SORT,
         emptyInvoiceFilters,
@@ -71,11 +69,7 @@
         deleteLabel = 'Delete',
         showExpenseType = false,
         toolbar,
-
-        /** Local calendar date (YYYY-MM-DD); the SQL query resolves overdue against it. */
-        /** Bumped by the page on every invalidation so the query re-reads. */
-        /** Overdue invoices in the active log; shows a banner that applies the Overdue filter. */
-    }: { 
+    }: {
         direction: 'issued' | 'received';
         today: string;
         revision?: number;
@@ -93,28 +87,17 @@
         onMarkPaid: (selection: InvoiceSelection) => Promise<boolean>;
         onDelete: (selection: InvoiceSelection) => void;
         onCreate?: () => void;
-        /** Phones offer Import in the list options. */
         onImport?: () => void;
         overdueCount?: number;
         createLabel?: string;
-        /** The dock's destructive action: Delete for issued, Remove for received. */
         deleteLabel?: string;
-        /** Received invoices: adds the expense type column and filter. */
         showExpenseType?: boolean;
-        /** Extra actions beside the result count. */
         toolbar?: Snippet;
     } = $props();
 
     const PAGE_SIZE = 50;
 
-    // --- Controls, seeded from the URL so a reload or a shared link restores them ---
-    // The DUZP range is the one analytics drill-through sets; the rest are
-    // typed or picked in the filter drawer. Only the direction the URL names
-    // may adopt that narrowing; the kept-alive table for the other tab starts
-    // from the defaults so activating it never shows the other tab's rows.
     const seeded = invoiceRouteState();
-    // `direction` never changes for a mounted table, so reading it once here is
-    // deliberate; untrack keeps the seeding from re-running as a dependency.
     const seedControls = seeded.tab === untrack(() => direction);
     const seededFilters = seedControls ? seeded.filters : emptyInvoiceFilters();
     let searchFilter = $state(seededFilters.search);
@@ -122,16 +105,18 @@
     let partyFilter = $state(seededFilters.party);
     let statusFilter = $state(seededFilters.status || 'all');
     let typeFilter = $state(seededFilters.expenseType);
-    let statusRow = $state<HTMLDivElement | null>(null);
     let issuedRange = $state<DateRange>({ ...seededFilters.issued });
     let dueRange = $state<DateRange>({ ...seededFilters.due });
-    // Seeded from the URL so an analytics drill-through into a DUZP range
-    // lands with the filter already applied and visible as a chip.
     let taxPointRange = $state<DateRange>({ ...seededFilters.taxPoint });
     let beforeRange = $state<NumberRange>({ ...seededFilters.beforeVat });
     let afterRange = $state<NumberRange>({ ...seededFilters.afterVat });
-    let sorting = $state<SortingState>([{ ...seedControls ? seeded.sort : DEFAULT_INVOICE_SORT }]);
+    let sortState = $state<InvoiceSort>({ ...(seedControls ? seeded.sort : DEFAULT_INVOICE_SORT) });
     let page = $state(seedControls ? seeded.page : 1);
+
+    export function applyStatus(value: string): void {
+        statusFilter = value;
+        page = 1;
+    }
 
     const currentFilters = $derived<InvoiceListFilters>({
         search: searchFilter,
@@ -145,13 +130,11 @@
         beforeVat: beforeRange,
         afterVat: afterRange,
     });
-    const currentSort = $derived<InvoiceSort>(sorting[0] ?? { ...DEFAULT_INVOICE_SORT });
+    const currentSort = $derived<InvoiceSort>(sortState);
     const hasFilters = $derived(hasActiveFilters(currentFilters));
-    // Only the visible direction owns the URL's list state; the kept-alive
-    // table for the other tab must neither publish nor adopt it while hidden.
     const isActive = $derived(invoiceRouteState().tab === direction);
 
-    // --- Selection: explicit ids, or every row matching the filters ---
+    // Selection: explicit ids, or every row matching the filters.
     let selectedIds = $state<string[]>([]);
     let allMatching = $state(false);
     let excludedIds = $state<string[]>([]);
@@ -164,8 +147,6 @@
     let markingPaid = $state(false);
     let filtersOpen = $state(false);
 
-    // Re-read the controls from the address bar; used when this table becomes
-    // the visible tab and when Back/Forward lands on a URL without shallow state.
     function reseedFromUrl(): void {
         const next = invoiceRouteFromUrl();
         searchFilter = next.filters.search;
@@ -178,32 +159,24 @@
         taxPointRange = { ...next.filters.taxPoint };
         beforeRange = { ...next.filters.beforeVat };
         afterRange = { ...next.filters.afterVat };
-        sorting = [{ ...next.sort }];
+        sortState = { ...next.sort };
         page = next.page;
     }
 
-    // A tab switch resets the URL's narrowing; the newly visible table adopts
-    // it before mirroring its own controls back, so the reset still holds.
     $effect(() => {
         if (!browser || !isActive) return;
         reseedFromUrl();
     });
 
-    // A kept-alive table must not hold its filter drawer over another tab.
     $effect(() => {
         if (!isActive) filtersOpen = false;
     });
 
-    // Mirror the controls into the URL. The helper is a no-op when the address
-    // bar already describes this state, so the effect settles after one pass.
-    // Only the visible direction writes; the hidden table must not overwrite it.
     $effect(() => {
         if (!browser || !isActive) return;
         syncInvoiceListRoute({ filters: currentFilters, sort: currentSort, page });
     });
 
-    // Back and Forward land on an address bar without shallow state, so the
-    // visible controls are re-read from it.
     $effect(() => {
         if (!browser) return;
         const reseed = (): void => {
@@ -214,24 +187,6 @@
         return () => window.removeEventListener('popstate', reseed);
     });
 
-    // A deep-linked status can begin beyond the mobile row's visible edge.
-    // Keep the selected option in view without scrolling the whole page.
-    $effect(() => {
-        void statusFilter;
-        if (!statusRow) return;
-        const frame = requestAnimationFrame(() => {
-            const selected = statusRow?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
-            if (!selected || !statusRow) return;
-            const rowRect = statusRow.getBoundingClientRect();
-            const selectedRect = selected.getBoundingClientRect();
-            if (selectedRect.left < rowRect.left) statusRow.scrollLeft -= rowRect.left - selectedRect.left;
-            else if (selectedRect.right > rowRect.right) statusRow.scrollLeft += selectedRect.right - rowRect.right;
-        });
-        return () => cancelAnimationFrame(frame);
-    });
-
-    // Re-narrowing the list redefines what "all matching" means, so that wider
-    // selection is dropped rather than silently retargeted.
     $effect(() => {
         void currentFilters;
         allMatching = false;
@@ -257,8 +212,6 @@
             .then((result) => {
                 if (cancelled) return;
                 queryResult = result;
-                // The query clamps a page number that outlived its rows; follow
-                // it so the footer and the address bar agree.
                 if (result.page !== page) page = result.page;
             })
             .catch((error) => {
@@ -272,7 +225,6 @@
         };
     });
 
-    // Totals are a separate query so ticking a checkbox never re-scans the list.
     $effect(() => {
         const active = allMatching || selectedIds.length > 0;
         const scope: InvoiceSelectionScope = {
@@ -300,8 +252,6 @@
         };
     });
 
-    // Derived before the table is constructed: TanStack reads the `data` and
-    // `state` getters immediately, so these must already be initialised.
     const visibleRows = $derived(queryResult?.rows ?? []);
     const matchCount = $derived(queryResult?.matchCount ?? 0);
     const totalCount = $derived(queryResult?.totalCount ?? 0);
@@ -330,48 +280,27 @@
             let group = groups[groups.length - 1];
             if (!group || group.key !== key) {
                 const date = row.issued ? new Date(`${row.issued.slice(0, 7)}-01T12:00:00`) : null;
-                group = { key, title: date ? date.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : 'No issue date', sum: '', rows: [] };
+                group = {
+                    key,
+                    title: date ? date.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : 'No issue date',
+                    sum: '',
+                    rows: [],
+                };
                 groups.push(group);
             }
             group.rows.push(row);
         }
-        // A month's total is only honest when the page holds all of it, in one currency.
         if (pageCount === 1) {
             for (const group of groups) {
                 const currencies = new Set(group.rows.map((row) => row.currency));
                 if (currencies.size !== 1 || group.rows.some((row) => row.afterVat === null)) continue;
-                group.sum = money(group.rows.reduce((total, row) => total + (row.afterVat ?? 0), 0), group.rows[0]!.currency);
+                group.sum = money(
+                    group.rows.reduce((total, row) => total + (row.afterVat ?? 0), 0),
+                    group.rows[0]!.currency,
+                );
             }
         }
         return groups;
-    });
-
-    const helper = createInvoiceListColumnHelper<InvoiceListRow>();
-    const columns = helper.columns([
-        helper.accessor('invoiceNumber', { id: 'invoiceNumber' }),
-        helper.accessor('party', { id: 'party' }),
-        helper.accessor('issued', { id: 'issued' }),
-        helper.accessor('due', { id: 'due' }),
-        helper.accessor('beforeVat', { id: 'beforeVat' }),
-        helper.accessor('afterVat', { id: 'afterVat' }),
-        helper.accessor('status', { id: 'status' }),
-    ]);
-
-    const table = createInvoiceListTable({
-        columns,
-        get data() {
-            return visibleRows;
-        },
-        getRowId: (row) => row.id,
-        get state() {
-            return { sorting };
-        },
-        manualFiltering: true,
-        manualSorting: true,
-        onSortingChange: (updater) => {
-            sorting = typeof updater === 'function' ? updater(sorting) : updater;
-        },
-        enableMultiSort: false,
     });
 
     function isRowSelected(id: string): boolean {
@@ -409,7 +338,6 @@
         selectedIds = [];
     }
 
-    /** Back from "all matching" to just the rows on this page. */
     function selectPage(): void {
         allMatching = false;
         excludedIds = [];
@@ -422,7 +350,6 @@
         excludedIds = [];
     }
 
-    /** What a bulk action applies to, resolved in SQL rather than from the page. */
     function selectionPayload(): InvoiceSelection {
         return {
             ids: allMatching ? null : [...selectedIds],
@@ -436,10 +363,8 @@
 
     const filterChips = $derived.by(() => {
         const chips: Array<{ id: string; label: string }> = [];
-        if (searchFilter.trim()) chips.push({ id: 'search', label: `Search: ${searchFilter.trim()}` });
         if (invoiceFilter.trim()) chips.push({ id: 'invoiceNumber', label: `Invoice: ${invoiceFilter.trim()}` });
         if (partyFilter.trim()) chips.push({ id: 'party', label: `${partyLabel}: ${partyFilter.trim()}` });
-        if (statusFilter !== 'all') chips.push({ id: 'status', label: `Status: ${statusOptions.find((option) => option.value === statusFilter)?.label ?? statusFilter}` });
         if (typeFilter) chips.push({ id: 'expenseType', label: `Type: ${typeFilter === EXPENSE_TYPE_UNSET ? 'Not set' : expenseTypeLabel(typeFilter) || typeFilter}` });
         if (issuedRange.from || issuedRange.to) chips.push({ id: 'issued', label: `Issued: ${issuedRange.from || '…'} – ${issuedRange.to || '…'}` });
         if (dueRange.from || dueRange.to) chips.push({ id: 'due', label: `Due: ${dueRange.from || '…'} – ${dueRange.to || '…'}` });
@@ -484,6 +409,12 @@
         page = 1;
     }
 
+    function toggleSort(id: string): void {
+        if (sortState.id === id) sortState = { id, desc: !sortState.desc };
+        else sortState = { id, desc: !['party', 'invoiceNumber', 'status', 'due'].includes(id) };
+        page = 1;
+    }
+
     function money(value: number | null, currency: string): string {
         if (value === null) return '—';
         try {
@@ -503,21 +434,13 @@
         }
     }
 
-    const resultLabel = $derived(
-        queryLoading
-            ? 'Updating…'
-            : hasFilters
-              ? `${matchCount} of ${totalCount} invoice${totalCount === 1 ? '' : 's'}`
-              : `${totalCount} invoice${totalCount === 1 ? '' : 's'}`,
-    );
-    // Phones: press and hold starts selecting; the click that ends the press is its own.
     const phone = new MediaQuery('max-width: 767px');
     let pressEnding = false;
-    // Phone filters: named ranges as chips.
     let allParties = $state(false);
     let dueCustom = $state(false);
     let issuedCustom = $state(false);
-    let phoneMoreFilters = $state(false);
+    let moreFiltersOpen = $state(false);
+
     const iso = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     const DUE_PRESETS = [
         { value: 'overdue', label: 'Overdue' },
@@ -545,21 +468,22 @@
     const sameRange = (a: DateRange, b: DateRange) => a.from === b.from && a.to === b.to;
     const duePreset = $derived(statusFilter === 'overdue' ? 'overdue' : DUE_PRESETS.find((preset) => preset.value !== 'overdue' && sameRange(presetRange(preset.value), dueRange))?.value ?? null);
     const issuedPreset = $derived(ISSUED_PRESETS.find((preset) => sameRange(presetRange(preset.value), issuedRange))?.value ?? null);
+
     function setDuePreset(value: string): void {
         if (value === duePreset) { if (value === 'overdue') statusFilter = 'all'; else dueRange = { from: '', to: '' }; page = 1; return; }
         if (value === 'overdue') { statusFilter = 'overdue'; dueRange = { from: '', to: '' }; }
         else { if (statusFilter === 'overdue') statusFilter = 'all'; dueRange = presetRange(value); }
         page = 1;
     }
+
     function setIssuedPreset(value: string): void {
         issuedRange = value === issuedPreset ? { from: '', to: '' } : presetRange(value);
         page = 1;
     }
 
-    /** Select in the options starts selecting before anything is ticked. */
     let selectMode = $state(false);
-    let optionsOpen = $state(false);
     const selectingNow = $derived(selectionCount > 0 || selectMode);
+
     function selectingClick(event: MouseEvent): void {
         if (pressEnding) { pressEnding = false; return; }
         if (!phone.current || !selectingNow) return;
@@ -571,18 +495,17 @@
         toggleRow(row.dataset.invoiceRow ?? '');
     }
 
-    // While selecting on a phone the top bar names the count, with Select all and Cancel.
     $effect(() => {
-        if (!phone.current || !selectingNow) return;
+        if (!phone.current || !selectingNow || !isActive) return;
         phoneHeader.selection = {
-            label: selectionCount === 0 ? "Select" : `${selectionCount} selected`,
+            label: selectionCount === 0 ? 'Select' : `${selectionCount} selected`,
             onSelectAll: allMatching ? undefined : selectAllMatching,
             onCancel: () => { selectMode = false; clearSelection(); },
         };
         return () => { phoneHeader.selection = null; };
     });
 
-    const PHONE_SORTS = [
+    const SORT_FIELDS = [
         { id: 'issued', label: 'Issued' },
         { id: 'due', label: 'Due' },
         { id: 'afterVat', label: 'Total payable' },
@@ -591,150 +514,217 @@
         { id: 'invoiceNumber', label: 'Number' },
         { id: 'status', label: 'Status' },
     ];
-    /** Picking a field starts it in its natural direction: newest and largest first, names A to Z. */
-    function setSort(id: string): void {
-        if (id === currentSort.id) return;
-        sorting = [{ id, desc: !['party', 'invoiceNumber', 'status', 'due'].includes(id) }];
-        page = 1;
+
+    const statusSegments = $derived(
+        [{ value: 'all', label: 'All' }, ...statusOptions.filter((option) => option.value !== 'all')].map((option) => ({
+            value: option.value,
+            label: option.label,
+            count: (queryResult?.statusCounts[option.value] ?? 0) > 0 ? queryResult?.statusCounts[option.value] : undefined,
+        })),
+    );
+
+    const activeFilterBadge = $derived(filterChips.length + (statusFilter !== 'all' ? 1 : 0));
+
+    function handleKeydown(event: KeyboardEvent): void {
+        if (!isActive || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']")) return;
+        if (event.key === 'Escape' && selectionCount) {
+            selectMode = false;
+            clearSelection();
+            return;
+        }
+        // ArrowUp / ArrowDown step through rows while an invoice is selected in the inspector.
+        if (activeId && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && visibleRows.length > 0) {
+            const index = visibleRows.findIndex((row) => row.id === activeId);
+            if (index === -1) return;
+            const next = visibleRows[index + (event.key === 'ArrowDown' ? 1 : -1)];
+            if (next) {
+                event.preventDefault();
+                onSelect(next);
+            }
+        }
     }
-    const statusChips = $derived([{ value: 'all', label: 'All' }, ...statusOptions.filter((option) => option.value !== 'all')]);
 </script>
 
-<svelte:window
-    onkeydown={(event) => {
-        if (event.key !== 'Escape' || !selectionCount || !isActive || event.defaultPrevented) return;
-        const target = event.target as HTMLElement | null;
-        if (target?.closest('input[type="search"], input[type="text"], textarea, select, [role="dialog"]')) return;
-        selectMode = false;
-        clearSelection();
-    }}
-/>
+<svelte:window onkeydown={handleKeydown} />
 
-{#snippet sortHeader(id: string, label: string)}
-    <button type="button" class="inline-flex items-center gap-1 font-[inherit] [text-transform:inherit] hover:text-[var(--stor-accent-strong)] focus-visible:outline-2 focus-visible:outline-[var(--stor-focus)]"
-        onclick={() => table.getColumn(id)?.toggleSorting()} aria-label={`Sort by ${label}`}>
-        {label}
-        {#if sorting[0]?.id === id}
-            {#if sorting[0].desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}
-        {:else}<IconUnfoldMore class="h-3.5 w-3.5 opacity-50" />{/if}
-    </button>
-{/snippet}
+<!-- Integrated sheet toolbar: inline SearchField + SegmentedControl status pills + single Filter drawer button -->
+<section class="stor-inv-bar shrink-0" aria-label={`${tableLabel} filters`}>
+    <SearchField
+        compact
+        shortcut={isActive ? '/' : undefined}
+        class="min-w-[11rem] flex-1 sm:max-w-[17rem]"
+        placeholder={`Search number or ${partyLabel.toLocaleLowerCase()}…`}
+        ariaLabel={`Search ${tableLabel.toLocaleLowerCase()}`}
+        value={searchFilter}
+        onInput={(value) => { searchFilter = value; page = 1; }}
+        onClear={() => { searchFilter = ''; page = 1; }}
+    />
 
-<section class="stor-invoice-toolbar space-y-2 p-3 max-md:p-0" aria-label={`${tableLabel} filters`}>
-    <div class="stor-invoice-toolbar-main flex flex-wrap items-center gap-2 max-md:flex-nowrap max-md:has-[button:not([data-options-fab])]:p-2">
-        <span class="mr-auto text-sm font-medium text-[var(--stor-ink)] max-md:sr-only" role="status" aria-live="polite">{resultLabel}</span>
+    <div class="mobile-scroll min-w-0 max-w-full overflow-x-auto max-sm:order-3 max-sm:w-full">
+        <SegmentedControl
+            label="Filter by status"
+            size="sm"
+            options={statusSegments}
+            value={statusFilter}
+            onChange={(value) => setStatus(value)}
+        />
+    </div>
+
+    <div class="ml-auto flex shrink-0 items-center gap-1.5">
         {#if overdueCount > 0 && statusFilter !== 'overdue'}
-            <!-- Phones carry this in the Overdue chip and the top bar's figure. -->
-            <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--stor-negative-soft)] px-3 text-xs font-semibold text-[var(--stor-negative)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] max-md:hidden" data-testid="overdue-banner" onclick={() => setStatus('overdue')}>
-                <span class="h-1.5 w-1.5 rounded-full bg-[var(--stor-negative)]" aria-hidden="true"></span>{overdueCount} overdue
-            </button>
-        {/if}
-        {@render toolbar?.()}
-    {#if !phone.current}
-    <div bind:this={statusRow} class="stor-invoice-status-filters stor-segmented-control mobile-scroll flex min-w-0 max-w-full items-center overflow-x-auto max-md:ml-0 max-md:flex-1" aria-label="Quick status filters" style:order={phone.current ? 0 : undefined}>
-        {#each statusChips as option (option.value)}
             <button
                 type="button"
-                aria-pressed={statusFilter === option.value}
-                onclick={() => setStatus(option.value)}
-                class="stor-segmented-option shrink-0 whitespace-nowrap transition focus-visible:outline-2 focus-visible:outline-[var(--stor-focus)] {queryResult?.statusCounts[option.value] === 0 && statusFilter !== option.value ? 'opacity-55' : ''}"
+                class="hidden h-8 items-center gap-1.5 rounded-full bg-[var(--stor-negative-soft)] px-2.5 text-xs font-semibold text-[var(--stor-negative)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] xl:inline-flex"
+                data-testid="overdue-banner"
+                onclick={() => setStatus('overdue')}
             >
-                {option.label}
-                {#if (queryResult?.statusCounts[option.value] ?? 0) > 0}<span class="stor-tab-count ml-1.5">{queryResult?.statusCounts[option.value]}</span>{/if}
+                <span class="h-1.5 w-1.5 rounded-full bg-[var(--stor-negative)]" aria-hidden="true"></span>
+                {overdueCount} overdue
             </button>
-        {/each}
-    </div>
-    {/if}
-        <button type="button" style:order={phone.current ? 9 : undefined} onclick={() => { if (phone.current) optionsOpen = true; else filtersOpen = true; }}
-            aria-label={phone.current ? "List options" : "Filters"}
-            class="inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--stor-surface-raised)] px-3 text-sm font-semibold text-[var(--stor-ink)] shadow-[var(--stor-shadow-sm)] transition hover:bg-[var(--stor-surface-muted)] focus-visible:outline-2 focus-visible:outline-[var(--stor-focus)]"
-            class:stor-mobile-fab={phone.current}
+        {/if}
+
+        {@render toolbar?.()}
+
+        <Button
+            variant="secondary"
+            size="sm"
+            onclick={() => (filtersOpen = true)}
+            aria-label="Filters and sort"
             data-options-fab
         >
             <IconFilter class="h-4 w-4" />
-            <span class="max-md:sr-only">Filters</span>
-            {#if filterChips.length}<span class="rounded-full bg-[var(--stor-accent-soft)] px-1.5 text-xs text-[var(--stor-accent-strong)]">{filterChips.length}</span>{/if}
-        </button>
+            <span class="max-sm:sr-only">Filters</span>
+            {#if activeFilterBadge > 0}
+                <span class="rounded-full bg-[var(--stor-accent-soft)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--stor-accent-text)]">
+                    {activeFilterBadge}
+                </span>
+            {/if}
+        </Button>
     </div>
-    {#if filterChips.length}
-        <div class="flex flex-wrap gap-1.5 max-md:px-2 max-md:pb-2" aria-label="Active filters">
+
+    {#if filterChips.length > 0}
+        <div class="flex w-full flex-wrap items-center gap-1.5 pt-1" aria-label="Active filters">
             {#each filterChips as chip (chip.id)}
-                <button type="button" aria-label={`Remove ${chip.id} filter`} onclick={() => clearFilter(chip.id)} class="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full bg-[var(--stor-accent-soft)] px-2.5 text-xs font-medium text-[var(--stor-accent-strong)] transition hover:opacity-80 focus-visible:outline-2 focus-visible:outline-[var(--stor-focus)]">
-                    <span class="truncate">{chip.label}</span><IconClose class="h-3.5 w-3.5 shrink-0" />
+                <button
+                    type="button"
+                    aria-label={`Remove ${chip.id} filter`}
+                    onclick={() => clearFilter(chip.id)}
+                    class="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-full bg-[var(--stor-accent-soft)] px-2.5 text-xs font-medium text-[var(--stor-accent-text)] transition hover:opacity-80 focus-visible:outline-2 focus-visible:outline-[var(--stor-focus)]"
+                >
+                    <span class="truncate">{chip.label}</span>
+                    <IconClose class="h-3.5 w-3.5 shrink-0" />
                 </button>
             {/each}
-            <button type="button" onclick={resetFilters} class="min-h-8 px-2 text-xs font-semibold text-[var(--stor-muted-text)] hover:text-[var(--stor-ink)]">Clear all</button>
+            <button type="button" onclick={resetFilters} class="px-2 text-xs font-semibold text-[var(--stor-muted-text)] hover:text-[var(--stor-ink)]">
+                Clear all
+            </button>
         </div>
     {/if}
 </section>
 
-<Drawer show={filtersOpen} title="Filters and sort" size="lg" onClose={() => filtersOpen = false}>
-        <!-- The search, then status, sort and the ranges you use as chips; the rest folds. -->
-        <div class="flex flex-col gap-4">
-            <input type="search" aria-label="Search invoices" placeholder={`Number or ${partyLabel.toLocaleLowerCase()}`} value={searchFilter}
-                oninput={(event) => { searchFilter = event.currentTarget.value; page = 1; }}
-                class="h-11 w-full rounded-xl bg-[var(--stor-surface-well)] shadow-[var(--stor-field-inset),inset_0_-1.5px_0_var(--stor-field-line)] px-3 text-base text-[var(--stor-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-selected)]" />
-            <div class="flex flex-col gap-1.5">
-                <span class="text-sm font-medium text-[var(--stor-ink)]">Status</span>
-                <ChoiceChips label="Status" options={statusChips.map((option) => ({ value: option.value, label: option.value === 'overdue' && overdueCount > 0 ? `${option.label} · ${overdueCount}` : option.label }))} value={statusFilter} onChange={(value) => setStatus(value)} />
-            </div>
-            <div class="flex flex-col gap-1.5">
-                <span class="text-sm font-medium text-[var(--stor-ink)]">Sort by</span>
-                <ChoiceChips label="Sort by" options={PHONE_SORTS.map((option) => ({ value: option.id, label: option.id === 'party' ? partyLabel : option.label }))} value={currentSort.id} onChange={(value) => setSort(value)} />
-                <ChoiceChips label="Sort direction" options={[{ value: 'asc', label: 'Ascending' }, { value: 'desc', label: 'Descending' }]} value={currentSort.desc ? 'desc' : 'asc'} onChange={(value) => { sorting = [{ id: currentSort.id, desc: value === 'desc' }]; page = 1; }} />
-            </div>
+<!-- Single Filters & Sort Drawer for all viewports (replaces the old mobile Modal -> Drawer double-overlay) -->
+<Drawer show={filtersOpen} title="Filters and sort" size="lg" onClose={() => (filtersOpen = false)}>
+    <div class="flex flex-col gap-5">
+        <div class="flex flex-col gap-1.5">
+            <span class="text-sm font-medium text-[var(--stor-ink)]">Status</span>
+            <ChoiceChips
+                label="Status"
+                options={statusSegments.map((option) => ({
+                    value: option.value,
+                    label: option.count ? `${option.label} · ${option.count}` : option.label,
+                }))}
+                value={statusFilter}
+                onChange={(value) => setStatus(value)}
+            />
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+            <span class="text-sm font-medium text-[var(--stor-ink)]">Sort by</span>
+            <ChoiceChips
+                label="Sort by"
+                options={SORT_FIELDS.map((option) => ({ value: option.id, label: option.id === 'party' ? partyLabel : option.label }))}
+                value={currentSort.id}
+                onChange={(value) => toggleSort(value)}
+            />
+            <ChoiceChips
+                label="Sort direction"
+                options={[{ value: 'desc', label: 'Descending' }, { value: 'asc', label: 'Ascending' }]}
+                value={currentSort.desc ? 'desc' : 'asc'}
+                onChange={(value) => { sortState = { id: currentSort.id, desc: value === 'desc' }; page = 1; }}
+            />
+        </div>
+
+        {#if partyOptions.length > 0}
             <div class="flex flex-col gap-1.5">
                 <span class="text-sm font-medium text-[var(--stor-ink)]">{partyLabel}</span>
-                <ChoiceChips label={partyLabel} options={(allParties ? partyOptions : partyOptions.slice(0, 3)).map((party) => ({ value: party, label: party }))} value={partyFilter} onChange={(value) => { partyFilter = partyFilter === value ? '' : value; page = 1; }} more={!allParties && partyOptions.length > 3 ? 'All' : undefined} onMore={() => (allParties = true)} />
+                <ChoiceChips
+                    label={partyLabel}
+                    options={(allParties ? partyOptions : partyOptions.slice(0, 4)).map((party) => ({ value: party, label: party }))}
+                    value={partyFilter}
+                    onChange={(value) => { partyFilter = partyFilter === value ? '' : value; page = 1; }}
+                    more={!allParties && partyOptions.length > 4 ? 'All' : undefined}
+                    onMore={() => (allParties = true)}
+                />
             </div>
-            <div class="flex flex-col gap-1.5">
-                <span class="text-sm font-medium text-[var(--stor-ink)]">Due</span>
-                <ChoiceChips label="Due" options={DUE_PRESETS} value={duePreset} onChange={(value) => setDuePreset(value)} more="Pick" onMore={() => (dueCustom = !dueCustom)} moreActive={dueCustom} />
-                {#if dueCustom}<InvoiceDateRange label="Due date" idPrefix={`${direction}-due-phone`} dates={dueDates} bind:range={dueRange} />{/if}
-            </div>
-            <div class="flex flex-col gap-1.5">
-                <span class="text-sm font-medium text-[var(--stor-ink)]">Issued</span>
-                <ChoiceChips label="Issued" options={ISSUED_PRESETS} value={issuedPreset} onChange={(value) => setIssuedPreset(value)} more="Pick" onMore={() => (issuedCustom = !issuedCustom)} moreActive={issuedCustom} />
-                {#if issuedCustom}<InvoiceDateRange label="Issued date" idPrefix={`${direction}-issued-phone`} dates={issuedDates} bind:range={issuedRange} />{/if}
-            </div>
-            <FoldLine bind:open={phoneMoreFilters} tone="link" summary={showExpenseType ? "Expense type, amount, tax point" : "Amount, tax point"}>
-                {#if showExpenseType}
-                    <label class="text-xs font-medium text-[var(--stor-muted-text)]">Expense type
-                        <Select ariaLabel="Filter expense type" value={typeFilter} options={[{ value: '', label: 'All types' }, { value: EXPENSE_TYPE_UNSET, label: 'Not set' }, ...EXPENSE_TYPES.map((type) => ({ value: type.value, label: type.label }))]} onValueChange={(value) => { typeFilter = value; page = 1; }} class="mt-1" />
-                    </label>
-                {/if}
-                <InvoiceAmountRange label="Before VAT" bounds={queryResult?.beforeBounds ?? null} bind:range={beforeRange} />
-                <InvoiceAmountRange label="After VAT" bounds={queryResult?.afterBounds ?? null} bind:range={afterRange} />
-                <InvoiceDateRange label="Tax point (DUZP)" idPrefix={`${direction}-taxpoint-phone`} dates={taxPointDates} bind:range={taxPointRange} />
-            </FoldLine>
-        </div>
-    {#snippet footer()}
-        <button type="button" disabled={!filterChips.length} onclick={resetFilters} class="h-10 px-3 text-sm font-semibold text-[var(--stor-accent-strong)] disabled:opacity-40">Clear all</button>
-        <button type="button" onclick={() => { filtersOpen = false; optionsOpen = false; }} class="h-10 rounded-lg bg-[var(--stor-accent-strong)] px-4 text-sm font-semibold text-white max-md:h-12 max-md:flex-1 max-md:rounded-xl">{queryLoading ? 'Updating…' : `Show ${matchCount} invoice${matchCount === 1 ? '' : 's'}`}</button>
-    {/snippet}
-</Drawer>
+        {/if}
 
-<!-- Phones: the list's options in one sheet: the filters, Select, and Import where there is one. -->
-<Modal show={optionsOpen} title={`${tableLabel} options`} onClose={() => (optionsOpen = false)}>
-    <div class="flex flex-col ">
-        <button type="button" class="flex min-h-16 items-center gap-3 text-left" onclick={() => (filtersOpen = true)}>
-            <span class="min-w-0 flex-1"><span class="block text-[15px] font-medium text-[var(--stor-ink)]">Filters and sort</span><span class="block text-[12.5px] text-[var(--stor-muted-text)]">{filterChips.length ? `${filterChips.length} on` : `Status, ${partyLabel.toLocaleLowerCase()}, dates and amounts`}</span></span>
-            <IconChevronRight class="h-5 w-5 shrink-0 text-[var(--stor-muted-text)]" />
-        </button>
-        <CommandOnly>
-            <button type="button" class="flex min-h-16 w-full items-center gap-3 text-left" onclick={() => { optionsOpen = false; selectMode = true; }}>
-                <span class="min-w-0 flex-1"><span class="block text-[15px] font-medium text-[var(--stor-ink)]">Select {tableLabel.toLocaleLowerCase()}</span><span class="block text-[12.5px] text-[var(--stor-muted-text)]">Mark paid or delete several. Or press and hold a row.</span></span>
-                <IconChevronRight class="h-5 w-5 shrink-0 text-[var(--stor-muted-text)]" />
-            </button>
-            {#if onImport}
-                <button type="button" class="flex min-h-16 w-full items-center gap-3 text-left" onclick={() => { optionsOpen = false; onImport?.(); }}>
-                    <span class="min-w-0 flex-1"><span class="block text-[15px] font-medium text-[var(--stor-ink)]">Import invoice</span><span class="block text-[12.5px] text-[var(--stor-muted-text)]">From a PDF or ISDOC file</span></span>
-                    <IconChevronRight class="h-5 w-5 shrink-0 text-[var(--stor-muted-text)]" />
-                </button>
+        <div class="flex flex-col gap-1.5">
+            <span class="text-sm font-medium text-[var(--stor-ink)]">Due</span>
+            <ChoiceChips label="Due" options={DUE_PRESETS} value={duePreset} onChange={(value) => setDuePreset(value)} more="Pick" onMore={() => (dueCustom = !dueCustom)} moreActive={dueCustom} />
+            {#if dueCustom}<InvoiceDateRange label="Due date" idPrefix={`${direction}-due`} dates={dueDates} bind:range={dueRange} />{/if}
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+            <span class="text-sm font-medium text-[var(--stor-ink)]">Issued</span>
+            <ChoiceChips label="Issued" options={ISSUED_PRESETS} value={issuedPreset} onChange={(value) => setIssuedPreset(value)} more="Pick" onMore={() => (issuedCustom = !issuedCustom)} moreActive={issuedCustom} />
+            {#if issuedCustom}<InvoiceDateRange label="Issued date" idPrefix={`${direction}-issued`} dates={issuedDates} bind:range={issuedRange} />{/if}
+        </div>
+
+        <FoldLine bind:open={moreFiltersOpen} tone="link" summary={showExpenseType ? 'Expense type, amount, tax point' : 'Amount, tax point'}>
+            {#if showExpenseType}
+                <label class="text-xs font-medium text-[var(--stor-muted-text)]">
+                    Expense type
+                    <Select
+                        ariaLabel="Filter expense type"
+                        value={typeFilter}
+                        options={[
+                            { value: '', label: 'All types' },
+                            { value: EXPENSE_TYPE_UNSET, label: 'Not set' },
+                            ...EXPENSE_TYPES.map((type) => ({ value: type.value, label: type.label })),
+                        ]}
+                        onValueChange={(value) => { typeFilter = value; page = 1; }}
+                        class="mt-1"
+                    />
+                </label>
             {/if}
+            <InvoiceAmountRange label="Before VAT" bounds={queryResult?.beforeBounds ?? null} bind:range={beforeRange} />
+            <InvoiceAmountRange label="After VAT" bounds={queryResult?.afterBounds ?? null} bind:range={afterRange} />
+            <InvoiceDateRange label="Tax point (DUZP)" idPrefix={`${direction}-taxpoint`} dates={taxPointDates} bind:range={taxPointRange} />
+        </FoldLine>
+
+        <CommandOnly>
+            <div class="flex flex-wrap gap-2 pt-2 shadow-[inset_0_1px_0_var(--stor-border)] md:hidden">
+                <Button variant="secondary" size="sm" onclick={() => { filtersOpen = false; selectMode = true; }}>
+                    Select {tableLabel.toLocaleLowerCase()}
+                </Button>
+                {#if onImport}
+                    <Button variant="secondary" size="sm" onclick={() => { filtersOpen = false; onImport?.(); }}>
+                        Import PDF / ISDOC
+                    </Button>
+                {/if}
+            </div>
         </CommandOnly>
     </div>
-</Modal>
+
+    {#snippet footer()}
+        <Button variant="ghost" size="sm" disabled={!hasFilters} onclick={resetFilters}>Clear all</Button>
+        <Button size="sm" onclick={() => (filtersOpen = false)}>
+            {queryLoading ? 'Updating…' : `Show ${matchCount} invoice${matchCount === 1 ? '' : 's'}`}
+        </Button>
+    {/snippet}
+</Drawer>
 
 {#snippet invoiceIllustration()}
     <svg viewBox="0 0 120 84" class="h-[84px] w-[120px]" aria-hidden="true">
@@ -747,118 +737,194 @@
     </svg>
 {/snippet}
 
-{#if loading || !queryResult && !queryError}
-    <div class="p-4 text-sm text-[var(--stor-muted-text)]">Loading invoices…</div>
-{:else if queryError}
-    <div class="flex items-center gap-3 p-4 text-sm text-[var(--stor-negative)]" role="alert">Could not load invoices. <button type="button" class="font-semibold underline" onclick={() => queryNonce += 1}>Retry</button></div>
-{:else if visibleRows.length === 0}
-    <EmptyState title={noneMatch ? 'No invoices match these filters' : emptyTitle}
-        description={noneMatch ? 'Adjust or clear the column filters.' : emptyDescription} surface={false}
-        illustration={!noneMatch && totalCount === 0 ? invoiceIllustration : undefined}>
-        {#if hasFilters}
-            <Button variant="secondary" onclick={resetFilters}>Clear filters</Button>
-        {/if}
-        {#if !hasFilters && totalCount === 0 && onCreate}
-            <CommandOnly>
-                <Button variant="secondary" onclick={onCreate}>{createLabel}</Button>
-                {#if onImport}<Button variant="secondary" onclick={onImport}>Import PDF</Button>{/if}
-            </CommandOnly>
-        {/if}
-    </EmptyState>
-{:else}
-    <div class="hidden max-w-full overflow-x-auto lg:block">
-        <table class="w-full {showExpenseType ? 'min-w-[66rem]' : 'min-w-[56rem]'} table-fixed border-collapse text-left text-sm" aria-label={tableLabel}>
-            <!-- Fixed widths so the issued and received tables line up exactly. -->
-            <colgroup>
-                <col class="w-10" />
-                <col />
-                <col class="w-28" />
-                <col class="w-28" />
-                <col class="w-36" />
-                <col class="w-36" />
-                {#if showExpenseType}<col class="w-36" />{/if}
-                <col class="w-28" />
-                <col class="w-20" />
-            </colgroup>
-            <thead class="stor-overline">
-                <tr>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom"><input type="checkbox" aria-label="Select all filtered invoices" checked={pageFullySelected} indeterminate={pageSelected.length > 0 && !pageFullySelected} onchange={togglePage} /></th>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom" aria-sort={sorting[0]?.id === 'party' || sorting[0]?.id === 'invoiceNumber' ? sorting[0].desc ? 'descending' : 'ascending' : 'none'}>
-                        <span class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                            {@render sortHeader('party', partyLabel)}
-                            <span class="text-[var(--stor-border-strong)]" aria-hidden="true">/</span>
-                            {@render sortHeader('invoiceNumber', 'Invoice')}
-                        </span>
-                    </th>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom" aria-sort={sorting[0]?.id === 'issued' ? sorting[0].desc ? 'descending' : 'ascending' : 'none'}>{@render sortHeader('issued', 'Issued')}</th>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom" aria-sort={sorting[0]?.id === 'due' ? sorting[0].desc ? 'descending' : 'ascending' : 'none'}>{@render sortHeader('due', 'Due')}</th>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom text-right" aria-sort={sorting[0]?.id === 'beforeVat' ? sorting[0].desc ? 'descending' : 'ascending' : 'none'}>{@render sortHeader('beforeVat', 'Before VAT')}</th>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom text-right" aria-sort={sorting[0]?.id === 'afterVat' ? sorting[0].desc ? 'descending' : 'ascending' : 'none'}>{@render sortHeader('afterVat', 'Total payable')}</th>
-                    {#if showExpenseType}<th scope="col" class="px-3 pb-2 pt-0 align-bottom">Type</th>{/if}
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom" aria-sort={sorting[0]?.id === 'status' ? sorting[0].desc ? 'descending' : 'ascending' : 'none'}>{@render sortHeader('status', 'Status')}</th>
-                    <th scope="col" class="px-3 pb-2 pt-0 align-bottom text-right">Actions</th>
-                </tr>
-            </thead>
-            <tbody class="stor-data-rows">
-                {#each rowGroups as group (group.key)}
-                    {#if group.title}
-                        <tr class="h-12" aria-hidden="true">
-                            <td colspan={showExpenseType ? 9 : 8} class="px-3 pb-1 pt-4 align-bottom">
-                                <div class="flex items-baseline justify-between gap-3 pl-[3.25rem]">
-                                    <span class="font-[var(--stor-font-display,inherit)] text-[17px] tracking-tight text-[var(--stor-ink)]">{group.title}</span>
-                                    <span class="text-xs text-[var(--stor-muted-text)]">{#if group.sum}<strong class="font-semibold text-[var(--stor-ink)]">{group.sum}</strong> · {/if}{group.rows.length} invoice{group.rows.length === 1 ? '' : 's'}{#if pageCount > 1} on this page{/if}</span>
-                                </div>
-                            </td>
-                        </tr>
-                    {/if}
-                    {#each group.rows as row (row.id)}
-                    <tr class="group transition-colors hover:bg-[var(--stor-surface-muted)]/70 {isRowSelected(row.id) || activeId === row.id ? 'bg-[var(--stor-accent-soft)]' : ''}">
-                        <td class="px-3 py-2"><input type="checkbox" aria-label={`Select invoice ${row.invoiceNumber}`} checked={isRowSelected(row.id)} onchange={() => toggleRow(row.id)} /></td>
-                        <td class="max-w-[18rem] px-3 py-2"><button type="button" data-invoice-open={row.id} aria-current={activeId === row.id ? 'true' : undefined} aria-label={`${tableLabel === 'Invoices' ? 'View invoice' : 'View received invoice'} ${row.invoiceNumber}`} onclick={() => onSelect(row)} class="group/party flex w-full max-w-full items-center gap-3 text-left"><span class="stor-monogram" aria-hidden="true">{partyInitials(row.party || row.invoiceNumber) || '·'}</span><span class="flex min-w-0 flex-col">{#if row.party}<span class="truncate font-medium text-[var(--stor-ink)] group-hover/party:underline group-hover/party:decoration-[var(--stor-border-strong)] group-hover/party:underline-offset-4">{row.party}</span><span class="truncate text-xs tabular-nums text-[var(--stor-muted-text)]">{row.invoiceNumber}{#if row.storageStatus !== null && storageLabel && row.storageStatus !== 'uploaded'}<span class="text-[var(--stor-warning)]"> · {storageLabel(row.storageStatus)}</span>{/if}</span>{:else}<span class="truncate font-medium tabular-nums text-[var(--stor-ink)] group-hover/party:underline">{row.invoiceNumber}</span><span class="truncate text-xs text-[var(--stor-muted-text)]">No {partyLabel.toLocaleLowerCase()}</span>{/if}</span></button></td>
-                        <td class="whitespace-nowrap px-3 py-2 tabular-nums">{formatInvoiceDate(row.issued)}</td>
-                        <td class="whitespace-nowrap px-3 py-2 tabular-nums">{formatInvoiceDate(row.due)}{#if row.status === 'paid' && row.paidAt}<span class="block text-xs leading-4 font-medium text-[var(--stor-positive)]">Paid {formatInvoiceDate(row.paidAt).slice(0, -5)}</span>{:else if dueRelative(row.due, today, row.status)}{@const rel = dueRelative(row.due, today, row.status)}<span class="block text-xs leading-4 font-medium {rel?.late ? 'font-semibold text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">{rel?.text}</span>{/if}</td>
-                        <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{money(row.beforeVat, row.currency)}</td>
-                        <td class="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">{money(row.afterVat, row.currency)}</td>
-                        {#if showExpenseType}<td class="truncate px-3 py-2 text-xs text-[var(--stor-muted-text)]">{expenseTypeLabel(row.expenseType) || '—'}</td>{/if}
-                        <td class="px-3 py-2">{@render statusBadge(row)}</td>
-                        <td class="px-3 py-2 text-right"><div class="flex justify-end opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">{@render actions(row)}</div></td>
-                    </tr>
-                {/each}
-                {/each}
-            </tbody>
-        </table>
-    </div>
-    <!-- Below 768 px rows have no checkbox until press and hold; while selecting, a tap ticks the row. -->
-    <div
-        class="{selectionCount ? 'pb-44' : ''} lg:hidden"
-        data-invoice-phone-list
-        data-selecting={selectingNow ? 'true' : 'false'}
-        use:longPress={{ selector: '[data-invoice-row]', onLongPress: (element) => { pressEnding = true; setTimeout(() => (pressEnding = false), 800); toggleRow(element.dataset.invoiceRow ?? ''); } }}
-        onclickcapture={selectingClick}
-    >
-        {#each visibleRows as row (row.id)}
-            <article data-invoice-row={row.id} class="flex min-h-16 items-center gap-3 px-3 py-2.5 {isRowSelected(row.id) || activeId === row.id ? 'bg-[var(--stor-accent-soft)]' : ''}">
-                <input type="checkbox" aria-label={`Select invoice ${row.invoiceNumber}`} checked={isRowSelected(row.id)} onchange={() => toggleRow(row.id)} class="h-5 w-5 shrink-0" data-row-check />
-                <button type="button" data-invoice-open={row.id} aria-current={activeId === row.id ? 'true' : undefined} aria-label={tableLabel === 'Invoices' ? `View invoice ${row.invoiceNumber}` : row.invoiceNumber} onclick={() => onSelect(row)} class="min-w-0 flex-1 text-left">
-                    <span class="flex items-center justify-between gap-2"><strong class="truncate text-sm {row.party ? '' : 'tabular-nums'}">{row.party || row.invoiceNumber}</strong><strong class="whitespace-nowrap text-sm tabular-nums">{money(row.afterVat, row.currency)}</strong></span>
-                    <span class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--stor-muted-text)]">{#if row.party}<span class="tabular-nums">{row.invoiceNumber}</span>{:else}<span>No {partyLabel.toLocaleLowerCase()}</span>{/if}<span>Due {formatInvoiceDate(row.due)}</span>{#if showExpenseType && row.expenseType}<span>{expenseTypeLabel(row.expenseType)}</span>{/if}{@render statusBadge(row)}</span>
-                    {#if row.storageStatus !== null && storageLabel}<span class="mt-1 block text-xs text-[var(--stor-muted-text)]">{storageLabel(row.storageStatus)}</span>{/if}
+<!-- Single container-responsive month-grouped invoice list -->
+<div
+    class="stor-inv-scroll {selectionCount ? 'pb-28' : 'pb-20 lg:pb-6'}"
+    data-invoice-list
+    data-selecting={selectingNow ? 'true' : 'false'}
+    use:longPress={{
+        selector: '[data-invoice-row]',
+        onLongPress: (element) => {
+            pressEnding = true;
+            setTimeout(() => (pressEnding = false), 800);
+            toggleRow(element.dataset.invoiceRow ?? '');
+        },
+    }}
+    onclickcapture={selectingClick}
+>
+    {#if loading || (!queryResult && !queryError)}
+        <div class="p-5 text-sm text-[var(--stor-muted-text)]">Loading invoices…</div>
+    {:else if queryError}
+        <div class="flex items-center gap-3 p-5 text-sm text-[var(--stor-negative)]" role="alert">
+            Could not load invoices.
+            <button type="button" class="font-semibold underline" onclick={() => (queryNonce += 1)}>Retry</button>
+        </div>
+    {:else if visibleRows.length === 0}
+        <div class="p-6">
+            <EmptyState
+                title={noneMatch ? 'No invoices match these filters' : emptyTitle}
+                description={noneMatch ? 'Adjust or clear the filters to see more invoices.' : emptyDescription}
+                surface={false}
+                illustration={!noneMatch && totalCount === 0 ? invoiceIllustration : undefined}
+            >
+                {#if hasFilters}
+                    <Button variant="secondary" onclick={resetFilters}>Clear filters</Button>
+                {/if}
+                {#if !hasFilters && totalCount === 0 && onCreate}
+                    <CommandOnly>
+                        <Button onclick={onCreate}>{createLabel}</Button>
+                        {#if onImport}<Button variant="secondary" onclick={onImport}>Import PDF</Button>{/if}
+                    </CommandOnly>
+                {/if}
+            </EmptyState>
+        </div>
+    {:else}
+        <!-- Quiet desktop column sort header -->
+        <div class="hidden items-center gap-3 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--stor-muted-text)] shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_65%,transparent)] md:flex">
+            <input
+                type="checkbox"
+                aria-label="Select all invoices on this page"
+                checked={pageFullySelected}
+                indeterminate={pageSelected.length > 0 && !pageFullySelected}
+                onchange={togglePage}
+            />
+            <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('party')}>
+                {partyLabel}
+                {#if currentSort.id === 'party'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
+            </button>
+            <span class="text-[var(--stor-border-strong)]" aria-hidden="true">/</span>
+            <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('invoiceNumber')}>
+                Invoice
+                {#if currentSort.id === 'invoiceNumber'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
+            </button>
+            <div class="ml-auto flex items-center gap-4">
+                <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('issued')}>
+                    Issued
+                    {#if currentSort.id === 'issued'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
                 </button>
-            </article>
-        {/each}
-    </div>
-    {#if pageCount > 1}
-        <nav class="flex flex-wrap items-center justify-between gap-3 p-3 text-sm" aria-label="Invoice pages">
-            <span class="text-xs text-[var(--stor-muted-text)]">Page {currentPage} of {pageCount} · {matchCount} matching</span>
-            <div class="flex items-center gap-2">
-                <button type="button" disabled={currentPage <= 1} onclick={() => page = Math.max(1, currentPage - 1)} class="h-9 rounded-lg px-3 font-semibold text-[var(--stor-ink)] disabled:opacity-40">Previous</button>
-                <button type="button" disabled={currentPage >= pageCount} onclick={() => page = Math.min(pageCount, currentPage + 1)} class="h-9 rounded-lg px-3 font-semibold text-[var(--stor-ink)] disabled:opacity-40">Next</button>
+                <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('due')}>
+                    Due
+                    {#if currentSort.id === 'due'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
+                </button>
+                <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('afterVat')}>
+                    Payable
+                    {#if currentSort.id === 'afterVat'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
+                </button>
             </div>
-        </nav>
-    {/if}
-{/if}
+        </div>
 
-{#if selectionCount}
+        <div role="list" aria-label={tableLabel}>
+            {#each rowGroups as group (group.key)}
+                {#if group.title}
+                    <div class="stor-inv-month">
+                        <h2 class="stor-title-2 m-0 text-[var(--stor-ink)]">{group.title}</h2>
+                        <span class="text-xs tabular-nums text-[var(--stor-muted-text)]">
+                            {#if group.sum}<strong class="font-semibold text-[var(--stor-ink)]">{group.sum}</strong> · {/if}
+                            {group.rows.length} {group.rows.length === 1 ? 'invoice' : 'invoices'}
+                        </span>
+                    </div>
+                {/if}
+
+                {#each group.rows as row (row.id)}
+                    {@const selected = isRowSelected(row.id)}
+                    {@const active = activeId === row.id}
+                    {@const rel = dueRelative(row.due, today, row.status)}
+                    <div
+                        role="listitem"
+                        class="stor-inv-row group"
+                        data-invoice-row={row.id}
+                        data-selected={selected ? 'true' : undefined}
+                        data-active={active ? 'true' : undefined}
+                        data-has-type={showExpenseType ? 'true' : undefined}
+                    >
+                        <input
+                            type="checkbox"
+                            class="stor-inv-row-check"
+                            data-row-check
+                            aria-label={`Select invoice ${row.invoiceNumber}`}
+                            checked={selected}
+                            onchange={() => toggleRow(row.id)}
+                        />
+
+                        <button
+                            type="button"
+                            data-invoice-open={row.id}
+                            aria-current={active ? 'true' : undefined}
+                            aria-label={`${tableLabel === 'Invoices' ? 'View invoice' : 'View received invoice'} ${row.invoiceNumber}`}
+                            onclick={() => onSelect(row)}
+                            class="flex min-w-0 items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] rounded-lg"
+                        >
+                            <span class="stor-monogram" aria-hidden="true">{partyInitials(row.party || row.invoiceNumber) || '·'}</span>
+                            <span class="flex min-w-0 flex-1 flex-col">
+                                <span class="truncate text-sm font-medium text-[var(--stor-ink)]">
+                                    {row.party || row.invoiceNumber}
+                                </span>
+                                <span class="flex flex-wrap items-center gap-x-2 text-xs text-[var(--stor-muted-text)]">
+                                    {#if row.party}
+                                        <span class="tabular-nums">{row.invoiceNumber}</span>
+                                    {:else}
+                                        <span>No {partyLabel.toLocaleLowerCase()}</span>
+                                    {/if}
+                                    {#if row.storageStatus !== null && storageLabel && row.storageStatus !== 'uploaded'}
+                                        <span class="text-[var(--stor-warning)]">· {storageLabel(row.storageStatus)}</span>
+                                    {/if}
+                                    <span class="sm:hidden">· Due {formatInvoiceDate(row.due)}</span>
+                                </span>
+                            </span>
+                        </button>
+
+                        <div class="stor-inv-col-dates text-xs tabular-nums">
+                            <span class="block text-[var(--stor-ink)]">{formatInvoiceDate(row.due)}</span>
+                            {#if row.status === 'paid' && row.paidAt}
+                                <span class="block font-medium text-[var(--stor-positive)]">Paid {formatInvoiceDate(row.paidAt).slice(0, -5)}</span>
+                            {:else if rel}
+                                <span class="block {rel.late ? 'font-semibold text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">{rel.text}</span>
+                            {:else}
+                                <span class="block text-[var(--stor-muted-text)]">Issued {formatInvoiceDate(row.issued)}</span>
+                            {/if}
+                        </div>
+
+                        <div class="stor-inv-col-net text-right text-xs tabular-nums text-[var(--stor-muted-text)]">
+                            <span class="block">{money(row.beforeVat, row.currency)}</span>
+                            <span class="block text-[11px]">before VAT</span>
+                        </div>
+
+                        <div class="text-right tabular-nums">
+                            <span class="block whitespace-nowrap text-sm font-semibold text-[var(--stor-ink)]">
+                                {money(row.afterVat, row.currency)}
+                            </span>
+                            <span class="mt-0.5 block sm:hidden">{@render statusBadge(row)}</span>
+                        </div>
+
+                        {#if showExpenseType}
+                            <div class="stor-inv-col-type truncate text-xs text-[var(--stor-muted-text)]">
+                                {expenseTypeLabel(row.expenseType) || '—'}
+                            </div>
+                        {/if}
+
+                        <div class="stor-inv-col-status">{@render statusBadge(row)}</div>
+
+                        <div class="flex justify-end opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
+                            {@render actions(row)}
+                        </div>
+                    </div>
+                {/each}
+            {/each}
+        </div>
+
+        {#if pageCount > 1}
+            <nav class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm" aria-label="Invoice pages">
+                <span class="text-xs tabular-nums text-[var(--stor-muted-text)]">Page {currentPage} of {pageCount} · {matchCount} matching</span>
+                <div class="flex items-center gap-2">
+                    <Button variant="secondary" size="sm" disabled={currentPage <= 1} onclick={() => (page = Math.max(1, currentPage - 1))}>Previous</Button>
+                    <Button variant="secondary" size="sm" disabled={currentPage >= pageCount} onclick={() => (page = Math.min(pageCount, currentPage + 1))}>Next</Button>
+                </div>
+            </nav>
+        {/if}
+    {/if}
+</div>
+
+{#if selectionCount > 0}
     <InvoiceSelectionDock
         count={selectionCount}
         {allMatching}
