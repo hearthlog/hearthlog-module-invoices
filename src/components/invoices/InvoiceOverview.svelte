@@ -1,25 +1,26 @@
 <script lang="ts">
     import { queryDatabase } from "@hearthlog/sdk/data";
     import type { InvoiceOverview } from "../../data/invoice-list.js";
-    import { Amount, Metric } from "@hearthlog/sdk/ui";
+    import { Amount, Button, HeaderGlance, Metric } from "@hearthlog/sdk/ui";
     import { formatAmount, formatNumber } from "@hearthlog/sdk/format";
-    import { PhoneGlance } from "@hearthlog/sdk/ui";
 
     let {
         today,
         revision,
         loading = false,
-        glance = true,
+        onFilterOverdue,
+        onFilterOutstanding,
     }: {
         today: string;
         revision: number;
         loading?: boolean;
-        /** Whether this page's top bar shows the overview's figure (Issued only). */
-        glance?: boolean;
+        onFilterOverdue?: () => void;
+        onFilterOutstanding?: () => void;
     } = $props();
 
     let overview = $state<InvoiceOverview | null>(null);
     let failed = $state(false);
+    let open = $state(false);
 
     /** First day of the quarter that contains `today` (YYYY-MM-DD). */
     const quarterStart = $derived.by(() => {
@@ -47,46 +48,67 @@
             cancelled = true;
         };
     });
-</script>
 
-{#snippet figures(sheet: boolean)}
-    {#if overview}
-        {@const unit = overview.currency === "CZK" ? "Kč" : overview.currency}
-        <!-- Three figures in one row at every width; phones keep them in the sheet behind the top bar's figure. -->
-        <section class="stor-summary grid {sheet ? 'grid-cols-1 gap-4 p-[var(--stor-panel-padding)] shadow-none' : 'grid-cols-3 px-[var(--stor-panel-padding)] py-2 max-md:hidden'}" aria-label="Invoice summary">
-            <div class="min-w-0 {sheet ? '' : 'px-3 sm:pl-0 sm:pr-6'}">
-                <Metric label="Outstanding" detail={`${formatNumber(overview.outstandingCount)} ${overview.outstandingCount === 1 ? "invoice" : "invoices"}`}>
-                    <Amount value={overview.outstanding} {unit} />
-                </Metric>
-            </div>
-            <div class="min-w-0 {sheet ? 'pt-4' : 'px-3 sm:px-6'}">
-                <Metric label="Overdue" tone={overview.overdueCount > 0 ? "negative" : "neutral"} detail={overview.overdueCount > 0 ? `${formatNumber(overview.overdueCount)} past due` : "Nothing late"}>
-                    <Amount value={overview.overdue} {unit} />
-                </Metric>
-            </div>
-            <div class="min-w-0 {sheet ? 'pt-4' : 'px-3 sm:pl-6 sm:pr-0'}">
-                <Metric label={`Invoiced in ${quarterLabel}`} detail="Payable totals by issue date">
-                    <Amount value={overview.invoiced} {unit} />
-                </Metric>
-            </div>
-        </section>
-    {/if}
-{/snippet}
+    function runAndClose(action?: () => void): void {
+        open = false;
+        action?.();
+    }
+</script>
 
 {#if overview && !failed}
     {@const unit = overview.currency === "CZK" ? "Kč" : overview.currency}
     {@const late = overview.overdueCount > 0}
-    {@render figures(false)}
-    {#if glance}
-    <!-- Phones: what is overdue (or outstanding when nothing is) in the top bar. -->
-    <PhoneGlance
+    <HeaderGlance
+        bind:open
+        testId="issued-overview-glance"
+        title="Issued overview"
         label={late ? "Overdue" : "Outstanding"}
         value={formatAmount(late ? overview.overdue : overview.outstanding)}
         {unit}
         tone={late ? "negative" : "default"}
-        title="Invoices"
+        width="380px"
+        more={late && onFilterOverdue ? { label: `Show ${overview.overdueCount} overdue`, run: onFilterOverdue } : undefined}
     >
-        {@render figures(true)}
-    </PhoneGlance>
-    {/if}
+        <div class="space-y-4">
+            <div class="grid gap-3">
+                <div class="rounded-xl bg-[var(--stor-surface-muted)] px-3.5 py-3">
+                    <Metric
+                        label="Outstanding"
+                        detail={`${formatNumber(overview.outstandingCount)} ${overview.outstandingCount === 1 ? "invoice" : "invoices"}`}
+                    >
+                        <Amount value={overview.outstanding} {unit} />
+                    </Metric>
+                </div>
+                <div class="rounded-xl px-3.5 py-3 {late ? 'bg-[var(--stor-negative-soft)]' : 'bg-[var(--stor-surface-muted)]'}">
+                    <Metric
+                        label="Overdue"
+                        tone={late ? "negative" : "neutral"}
+                        detail={late ? `${formatNumber(overview.overdueCount)} past due` : "Nothing late"}
+                    >
+                        <Amount value={overview.overdue} {unit} />
+                    </Metric>
+                </div>
+                <div class="rounded-xl bg-[var(--stor-surface-muted)] px-3.5 py-3">
+                    <Metric label={`Invoiced in ${quarterLabel}`} detail="Payable totals by issue date">
+                        <Amount value={overview.invoiced} {unit} />
+                    </Metric>
+                </div>
+            </div>
+
+            {#if (late && onFilterOverdue) || (overview.outstandingCount > 0 && onFilterOutstanding)}
+                <div class="flex flex-wrap gap-2 pt-1">
+                    {#if late && onFilterOverdue}
+                        <Button variant="secondary" size="sm" class="flex-1" onclick={() => runAndClose(onFilterOverdue)}>
+                            Filter {overview.overdueCount} overdue
+                        </Button>
+                    {/if}
+                    {#if overview.outstandingCount > 0 && onFilterOutstanding}
+                        <Button variant="ghost" size="sm" class="flex-1" onclick={() => runAndClose(onFilterOutstanding)}>
+                            Filter outstanding
+                        </Button>
+                    {/if}
+                </div>
+            {/if}
+        </div>
+    </HeaderGlance>
 {/if}

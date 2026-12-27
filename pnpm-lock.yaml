@@ -11,18 +11,12 @@ importers:
       '@sinclair/typebox':
         specifier: 0.34.52
         version: 0.34.52
-      '@tanstack/svelte-table':
-        specifier: ^9.2.4
-        version: 9.3.1(svelte@5.57.2)
       bits-ui:
         specifier: ^2.19.3
         version: 2.19.5(@internationalized/date@3.12.4)(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.2)(vite@8.3.4(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(svelte@5.57.2)(typescript@6.0.3)(vite@8.3.4(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(svelte@5.57.2)
       date-fns:
         specifier: ^4.4.0
         version: 4.4.0
-      highcharts:
-        specifier: ^13.1.1
-        version: 13.1.1
       idb:
         specifier: ^8.0.3
         version: 8.0.4
@@ -797,17 +791,6 @@ packages:
 
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
-
-  highcharts@13.1.1:
-    resolution: {integrity: sha512-k/smhxCgaqHDsuy9ZCWs8FJNTPrbzc8BmMA4M/8f9JMwv9HgmNZjulyWwZ9q9ly6AzHpskL9mhlW8vgsSqnstg==}
-    peerDependencies:
-      jspdf: ^4.1.0
-      svg2pdf.js: ^2.7.0
-    peerDependenciesMeta:
-      jspdf:
-        optional: true
-      svg2pdf.js:
-        optional: true
 
   idb@7.1.1:
     resolution: {integrity: sha512-gchesWBzyvGHRO9W8tzUWFDycow5gwjvFKfyV9FF32Y7F50yZMp7mP+T2mJIWFx49zicqyC4uefHM17o6xKIVQ==}
@@ -1967,8 +1950,6 @@ snapshots:
   gc-hook@0.3.1: {}
 
   graceful-fs@4.2.11: {}
-
-  highcharts@13.1.1: {}
 
   idb@7.1.1: {}
 

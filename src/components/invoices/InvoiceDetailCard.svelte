@@ -2,10 +2,8 @@
     import type { Snippet } from "svelte";
 
     /**
-     * One labelled detail card, shared by the invoice and party drawers so
-     * entity details stay visually identical. Content is either a semibold
-     * title with muted detail lines, or a caller-provided snippet for richer
-     * layouts (amounts, addresses).
+     * One calm labelled detail section, shared by issued, received, and party
+     * inspectors. Borderless muted fill instead of heavy boxed strokes.
      */
     let {
         label,
@@ -22,23 +20,17 @@
     } = $props();
 </script>
 
-<div class="min-w-0 rounded-[14px] bg-[var(--stor-surface-muted)] p-3.5 shadow-[inset_0_0_0_1.5px_var(--stor-field-line)]">
-    <p
-        class="stor-overline"
-    >
-        {label}
-    </p>
+<div class="min-w-0 rounded-xl bg-[var(--stor-surface-muted)] px-3.5 py-3">
+    <p class="stor-overline">{label}</p>
     {#if children}
         {@render children()}
     {:else if title || details.length > 0}
         {#if title}
-            <p class="mt-1 text-sm font-semibold text-[var(--stor-ink)]">
-                {title}
-            </p>
+            <p class="mt-1 text-sm font-semibold text-[var(--stor-ink)]">{title}</p>
         {/if}
         {#if details.length > 0}
             <div class="mt-1 space-y-0.5">
-                {#each details as line}
+                {#each details as line (line)}
                     <p class="text-xs text-[var(--stor-muted-text)]">{line}</p>
                 {/each}
             </div>

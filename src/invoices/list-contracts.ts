@@ -1,7 +1,6 @@
 /**
  * The invoice list contracts, shared by the SQL query, the URL state and the
- * components. Kept apart from the TanStack wiring in `list-table.ts` so the data
- * layer never has to import a UI library just to describe a query.
+ * components.
  */
 
 /**

@@ -8,7 +8,7 @@
     import { Button } from "@hearthlog/sdk/ui";
     import { DatePicker } from "@hearthlog/sdk/ui";
     import { Field } from "@hearthlog/sdk/ui";
-    import { Input } from "@hearthlog/sdk/ui";
+    import { Input, Notice } from "@hearthlog/sdk/ui";
     import { Select, type SelectOption } from "@hearthlog/sdk/ui";
     import { Textarea } from "@hearthlog/sdk/ui";
     import { DEFAULT_PAYMENT_TERM_DAYS, DEFAULT_VAT_RATE } from "../../config/invoice-defaults.js";
@@ -851,7 +851,7 @@
         </div>
 
         {#if partyEditor && onCreateParty}
-            <div class="max-md:order-1"><InvoicePartyForm
+            <div class={phoneForm ? "order-1" : ""}><InvoicePartyForm
                 role={partyEditor}
                 title={partyEditor === "supplier" ? "New supplier" : "New customer"}
                 submitLabel={partyEditor === "supplier" ? "Add supplier" : "Add customer"}
@@ -860,28 +860,28 @@
                 onCancel={() => (partyEditor = null)}
             /></div>
         {:else if editingParty && onUpdateParty}
-            <InvoicePartyForm
+            <div class={phoneForm ? "order-3" : ""}><InvoicePartyForm
                 initial={editingParty.party}
                 title="Edit party"
                 onSave={saveEditedParty}
                 onSaved={() => (editingParty = null)}
                 onCancel={() => (editingParty = null)}
-            />
+            /></div>
         {/if}
 
         {#if form.supplierId && (!phoneForm || defaultsOpen)}
-            <details class="max-md:order-3 rounded-xl bg-[var(--stor-surface-muted)] p-3">
+            <details class="{phoneForm ? 'order-3' : ''} rounded-xl bg-[var(--stor-surface-muted)] p-3">
                 <summary class="cursor-pointer text-sm font-medium">Supplier details on this invoice</summary>
                 <div class="mt-3"><InvoicePartyFields bind:value={supplierDetails} /></div>
             </details>
         {/if}
         {#if form.customerId && (!phoneForm || defaultsOpen)}
-            <details class="max-md:order-3 rounded-xl bg-[var(--stor-surface-muted)] p-3">
+            <details class="{phoneForm ? 'order-3' : ''} rounded-xl bg-[var(--stor-surface-muted)] p-3">
                 <summary class="cursor-pointer text-sm font-medium">Customer details on this invoice</summary>
                 <div class="mt-3"><InvoicePartyFields bind:value={customerDetails} /></div>
             </details>
         {/if}
-        <section class="order-2 space-y-2">
+        <section class="{phoneForm ? 'order-2' : ''} space-y-2">
             <div class="flex items-center justify-between gap-3">
                 <div class="text-sm font-semibold text-[var(--stor-ink)]">{phoneForm ? "Items" : "Line items"}</div>
                 <Button type="button" onclick={addItem} variant="ghost" size="sm">
@@ -905,7 +905,7 @@
                                 disabled={form.items.length <= 1}
                                 variant="ghost"
                                 size="icon"
-                                class="text-[var(--stor-muted-text)] hover:bg-red-50 hover:text-red-600"
+                                class="text-[var(--stor-muted-text)] hover:bg-[var(--stor-negative-soft)] hover:text-[var(--stor-negative)]"
                                 aria-label={`Remove line ${index + 1}`}
                             >
                                 <IconClose class="h-4 w-4" />
@@ -1016,9 +1016,9 @@
         </Field>
 
         {#if errorMessage}
-            <div class="max-md:order-5 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            <Notice tone="negative" role="alert" class={phoneForm ? "order-5" : ""}>
                 {errorMessage}
-            </div>
+            </Notice>
         {/if}
 
         </form>

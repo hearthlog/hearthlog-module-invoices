@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "org.stor.invoices",
   "package": "@hearthlog/module-invoices",
-  "version": "1.3.18",
+  "version": "1.4.0",
   "compatibility": {
     "moduleApi": 1
   },
@@ -60,7 +60,8 @@
     {
       "path": "/invoices",
       "page": "./src/pages/invoices.svelte",
-      "load": "./src/pages/invoices.ts"
+      "load": "./src/pages/invoices.ts",
+      "fitsScreen": true
     }
   ],
   "calendarIcons": [

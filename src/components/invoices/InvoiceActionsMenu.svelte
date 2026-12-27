@@ -37,7 +37,7 @@
     } = $props();
 
     const itemClass =
-        "cursor-default px-3 py-2 text-sm text-stone-700 outline-none data-[highlighted]:bg-[var(--stor-surface-muted)] data-[disabled]:opacity-45";
+        "cursor-default px-3 py-2 text-sm text-[var(--stor-ink)] outline-none data-[highlighted]:bg-[var(--stor-surface-muted)] data-[disabled]:opacity-45";
     const dangerClass =
         "cursor-default px-3 py-2 text-sm text-[var(--stor-negative)] outline-none data-[highlighted]:bg-[var(--stor-negative-soft)] data-[disabled]:opacity-45";
 </script>

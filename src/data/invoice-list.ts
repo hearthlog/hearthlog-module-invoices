@@ -458,6 +458,61 @@ export async function queryInvoiceOverview(
     }));
 }
 
+export interface ReceivedInvoiceOverview {
+    currency: string;
+    totalCount: number;
+    reviewCount: number;
+    overdueCount: number;
+    /** Payable total of overdue received invoices in the primary currency. */
+    overdue: number;
+    unpaidCount: number;
+    /** Payable total of unpaid (including overdue) received invoices in the primary currency. */
+    unpaid: number;
+    untypedCount: number;
+}
+
+/**
+ * Page summary for received invoices: review backlog, overdue count/total,
+ * unpaid count/total, and untyped count — all aggregated in SQLite.
+ */
+export async function queryReceivedOverview(
+    session: ReadModelSession,
+    request: { today: string },
+): Promise<ReceivedInvoiceOverview> {
+    const result = await session.execute(sql<Row>`${baseRows(session, 'received', request.today)}
+        SELECT
+            COALESCE(
+                (SELECT currency FROM invoice_rows GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1),
+                'CZK'
+            ) AS currency,
+            COUNT(*) AS totalCount,
+            COALESCE(SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END), 0) AS reviewCount,
+            COALESCE(SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END), 0) AS overdueCount,
+            COALESCE(SUM(CASE WHEN status = 'overdue' AND currency = COALESCE(
+                (SELECT currency FROM invoice_rows GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1),
+                'CZK'
+            ) THEN COALESCE(afterVat, 0) ELSE 0 END), 0) AS overdue,
+            COALESCE(SUM(CASE WHEN status IN ('unpaid', 'overdue') THEN 1 ELSE 0 END), 0) AS unpaidCount,
+            COALESCE(SUM(CASE WHEN status IN ('unpaid', 'overdue') AND currency = COALESCE(
+                (SELECT currency FROM invoice_rows GROUP BY currency ORDER BY COUNT(*) DESC, currency LIMIT 1),
+                'CZK'
+            ) THEN COALESCE(afterVat, 0) ELSE 0 END), 0) AS unpaid,
+            COALESCE(SUM(CASE WHEN expenseType = '' THEN 1 ELSE 0 END), 0) AS untypedCount
+        FROM invoice_rows
+    `);
+    const row = result.rows[0];
+    return {
+        currency: String(row?.currency || 'CZK'),
+        totalCount: Number(row?.totalCount ?? 0),
+        reviewCount: Number(row?.reviewCount ?? 0),
+        overdueCount: Number(row?.overdueCount ?? 0),
+        overdue: Number(row?.overdue ?? 0),
+        unpaidCount: Number(row?.unpaidCount ?? 0),
+        unpaid: Number(row?.unpaid ?? 0),
+        untypedCount: Number(row?.untypedCount ?? 0),
+    };
+}
+
 /**
  * The ids a selection resolves to, for actions that need whole records. The
  * scope (all matching / explicit ids / exclusions) is resolved in SQL so the

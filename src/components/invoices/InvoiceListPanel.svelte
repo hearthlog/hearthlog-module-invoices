@@ -6,10 +6,6 @@
     import InvoiceActionsMenu from './InvoiceActionsMenu.svelte';
     import InvoiceStatusBadge from './InvoiceStatusBadge.svelte';
 
-    /**
-     * Issued invoices are rendered straight from the SQL list projection; this
-     * wrapper only supplies the labels, the row snippets and the callbacks.
-     */
     let {
         today,
         revision,
@@ -39,6 +35,12 @@
         onCreate: () => void;
         onImport?: () => void;
     } = $props();
+
+    let batchTable = $state<ReturnType<typeof InvoiceBatchTable>>();
+
+    export function applyStatus(status: string): void {
+        batchTable?.applyStatus(status);
+    }
 </script>
 
 {#snippet statusBadge(row: InvoiceListRow)}
@@ -59,6 +61,7 @@
 {/snippet}
 
 <InvoiceBatchTable
+    bind:this={batchTable}
     direction="issued"
     overdueCount={attention.badge('invoices.issued')?.count ?? 0}
     {today}

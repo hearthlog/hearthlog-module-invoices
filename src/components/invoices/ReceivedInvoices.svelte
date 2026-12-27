@@ -1,28 +1,35 @@
 <script lang="ts">
-    import IconFileUpload from '~icons/mdi/file-upload-outline';
-    import { Tabs } from 'bits-ui';
-    import { Drawer } from "@hearthlog/sdk/ui";
-    import { Button } from "@hearthlog/sdk/ui";
+    import { MediaQuery } from 'svelte/reactivity';
+    import {
+        Button,
+        ChoiceChips,
+        CommandConfirmDialog,
+        CommandDrawer,
+        CommandOnly,
+        Drawer,
+        FoldLine,
+        Notice,
+        PageSheet,
+        SegmentedControl,
+        SuggestButton,
+        SuggestionChip,
+        SuggestionMark,
+        SyncStateBadge,
+    } from '@hearthlog/sdk/ui';
+    import IconCheck from '~icons/mdi/check';
+    import IconClose from '~icons/mdi/close';
+    import IconFile from '~icons/mdi/file-document-outline';
     import InvoiceBatchTable from './InvoiceBatchTable.svelte';
     import InvoiceActionsMenu from './InvoiceActionsMenu.svelte';
+    import InvoiceDocumentUpload, { type ExtractedDocumentPayload } from './InvoiceDocumentUpload.svelte';
     import type { InvoiceListRow, InvoiceSelection } from '../../invoices/list-contracts.js';
     import type { ExtendedAppEvent } from '@hearthlog/sdk/data';
-    import { CommandOnly } from "@hearthlog/sdk/ui";
-    import { CommandConfirmDialog } from "@hearthlog/sdk/ui";
     import ReceivedInvoicePdfViewer from './ReceivedInvoicePdfViewer.svelte';
-    import { SyncStateBadge } from '@hearthlog/sdk/ui';
-    import { SuggestButton } from '@hearthlog/sdk/ui';
-    import { ChoiceChips } from "@hearthlog/sdk/ui";
-    import { FoldLine } from "@hearthlog/sdk/ui";
-    import IconFilePdf from '~icons/mdi/file-pdf-box';
-    import { SuggestionChip } from '@hearthlog/sdk/ui';
     import { isAiCapabilityEnabled } from '@hearthlog/sdk/runtime';
-    import { SuggestionMark } from '@hearthlog/sdk/ui';
     import TypeInvoicesSheet, { type ExpenseTypeChange } from './TypeInvoicesSheet.svelte';
-    import { format, parseISO } from 'date-fns';
+    import { differenceInCalendarDays, format, parseISO } from 'date-fns';
     import { EXPENSE_TYPES, expenseTypeLabel } from '../../invoices/expense-types.js';
     import { expenseTypeHistoryReason, suggestExpenseTypesDetailed, type ExpenseTypeSuggestion } from '../../invoices/expense-type-suggestions.js';
-    import { tabIndicator } from '@hearthlog/sdk/ui';
     import InvoiceDetailCard from './InvoiceDetailCard.svelte';
     import InvoiceDetailLineItems from './InvoiceDetailLineItems.svelte';
     import InvoiceDetailSummary from './InvoiceDetailSummary.svelte';
@@ -32,15 +39,18 @@
     import { queryDatabase } from '@hearthlog/sdk/data';
     import { parseExtractionMetadata, receivedBreakdown, receivedLineNet } from '../../invoices/received-document.js';
     import { executeLocalCommand } from '@hearthlog/sdk/data';
-    import { refreshPageData } from '@hearthlog/sdk/runtime';
-    import { notify } from '@hearthlog/sdk/runtime';
-    import { formatFileSize } from '../../invoices/format.js';
+    import { appClock, commandActionsAvailable, notify, refreshPageData } from '@hearthlog/sdk/runtime';
+    import { formatFileSize, formatInvoiceAmount } from '../../invoices/format.js';
     import { invoiceRouteState, navigateInvoices } from '../../invoices/url.js';
     import { invoiceStatusOf } from '../../invoices/status.js';
     import {
-        queueReceivedPdf, queueReceivedIsdoc,
-        discardQueuedReceivedFile, retryReceivedPdf, getReceivedIsdoc,
-        runReceivedFileUploads, validateReceivedPdf,
+        discardQueuedReceivedFile,
+        getReceivedIsdoc,
+        queueReceivedIsdoc,
+        queueReceivedPdf,
+        retryReceivedPdf,
+        runReceivedFileUploads,
+        validateReceivedPdf,
     } from '../../invoices/received-file-store.js';
     import { invoiceStorageLabel } from '../../invoices/invoice-file-store.js';
     import { activeParties, type InvoicePartySource } from '../../invoices/document.js';
@@ -52,16 +62,15 @@
         receivedDuplicateCandidate,
         type DuplicateInvoice,
     } from '../../invoices/duplicates.js';
-    import { readIsdocFromPdf } from '../../invoices/extraction/pdf-extract.js';
-    import { readIsdocFile } from '../../invoices/extraction/isdoc.js';
-    import { readInvoiceWithAi } from '../../invoices/extraction/ai.js';
     import {
-        formValuesFrom, mergeExtraction, serializeExtractionMetadata, serializeItems,
+        formValuesFrom,
+        mergeExtraction,
+        serializeExtractionMetadata,
+        serializeItems,
         type FormValues,
     } from '../../invoices/extraction/merge.js';
     import { parseDecimalString } from '../../invoices/extraction/decimal.js';
-    import type { ExtractionResult, ExtractionWarning } from '../../invoices/extraction/types.js';
-    import { commandActionsAvailable } from '@hearthlog/sdk/runtime';
+    import type { ExtractionResult } from '../../invoices/extraction/types.js';
 
     type Filter = 'review' | 'unpaid' | 'paid' | 'overdue';
 
@@ -72,15 +81,17 @@
         loading = false,
         uploadRequested = 0,
     }: {
-        /** The unified party directory; merged aliases resolve, pickers hide them. */
         parties?: InvoicePartySource[];
-        /** Local calendar date (YYYY-MM-DD) shared with the SQL list projection. */
         today: string;
         revision?: number;
         loading?: boolean;
         uploadRequested?: number;
     } = $props();
 
+    const wide = new MediaQuery('min-width: 1160px');
+
+    let batchTable = $state<ReturnType<typeof InvoiceBatchTable>>();
+    let uploadWidget = $state<ReturnType<typeof InvoiceDocumentUpload>>();
     let drawerOpen = $state(false);
     let editing = $state<ReceivedInvoice | null>(null);
     let file = $state<File | null>(null);
@@ -90,10 +101,7 @@
     let issueDate = $state('');
     let dueDate = $state('');
     let description = $state('');
-    // An expense type is suggested while it is empty and untouched; a suggestion only
-    // fills the field, and choosing a type yourself removes the tag.
     let expenseType = $state('');
-    // Phones: the file first, supplier and amount open, the number and dates as one line.
     let detailsOpen = $state(false);
     let allTypes = $state(false);
     let notesOpen = $state(false);
@@ -108,29 +116,22 @@
     let formError = $state('');
     let handledUploadRequest = 0;
     let pendingRemoval = $state<{ ids: string[]; label: string; count: number } | null>(null);
-    // --- Extraction state (ISDOC first; the LLM path reuses the same shape) ---
     let extraction = $state<{ result: ExtractionResult; xml: string | null } | null>(null);
     let lastApplied = $state<FormValues | null>(null);
-    let extractionStatus = $state<'idle' | 'reading' | 'found' | 'none' | 'unreadable'>('idle');
     let extractionNotice = $state('');
-    let extractionRun = 0;
-    // AI reading runs only on an explicit click; a 503 hides it for the session.
-    let aiBusy = $state(false);
-    let aiDisabled = $state(false);
-    let aiFound = $state(false);
-    let aiNotice = $state('');
-    let aiProvider = $state('');
-    let aiModel = $state('');
-    let aiWarnings = $state<ExtractionWarning[]>([]);
-    // A standalone ISDOC file chosen when the PDF carries none.
-    let isdocFileBusy = $state(false);
-    let isdocFileError = $state('');
-    // Existing invoices the current save would duplicate; resolved by the
-    // confirmation dialog before the command is dispatched.
+
     let duplicatePrompt = $state<{
         matches: DuplicateInvoice[];
         resolve: (proceed: boolean) => void;
     } | null>(null);
+
+    export function applyStatus(status: string): void {
+        batchTable?.applyStatus(status);
+    }
+
+    export function openTypeSheet(): void {
+        typeSheetOpen = true;
+    }
 
     function promptDuplicate(matches: DuplicateInvoice[]): Promise<boolean> {
         return new Promise((resolve) => {
@@ -144,12 +145,6 @@
         prompt?.resolve(proceed);
     }
 
-    /**
-     * Existing received invoices that share this save's number; the
-     * counterparty is narrowed in memory because stored names and IČOs are
-     * free-form and the normalized number is only the coarse lookup. Merged
-     * directory aliases resolve to their survivor before the comparison.
-     */
     async function findReceivedDuplicates(
         matchedSupplier: InvoicePartySource | undefined,
     ): Promise<DuplicateInvoice[]> {
@@ -172,14 +167,9 @@
         );
     }
 
-    // --- Selection & view state (kept in the URL) ---
-    // The panel stays mounted behind the other tabs, so only the visible
-    // direction may follow the URL's selection; otherwise an issued invoice id
-    // would open the received drawer too.
     const isActive = $derived(invoiceRouteState().tab === 'received');
     const selectedId = $derived(isActive ? invoiceRouteState().invoice : null);
     const activeView = $derived(invoiceRouteState().view);
-    // The list only carries a projection, so the drawer reads the whole record.
     let selectedInvoice = $state<ReceivedInvoice | null>(null);
 
     $effect(() => {
@@ -215,21 +205,17 @@
 
     $effect(() => {
         if (uploadRequested === handledUploadRequest) return;
-        // The page resets the counter on a tab switch; follow it so a later
-        // request still opens the drawer while this panel stays mounted.
         const requested = uploadRequested > handledUploadRequest;
         handledUploadRequest = uploadRequested;
         if (requested) openCreate();
     });
 
-    // A kept-alive panel must not hold its form drawer over another tab.
     $effect(() => {
         if (!isActive) drawerOpen = false;
     });
     $effect(() => {
         if (!drawerOpen) expenseRun += 1;
     });
-    // Ask a moment after typing stops. Blur and a finished import ask at once; the same inputs are never asked twice.
     $effect(() => {
         void description;
         if (!drawerOpen || supplierName.trim().length < 3) return;
@@ -243,6 +229,7 @@
     function displayStatus(invoice: ReceivedInvoice): Filter {
         return invoiceStatusOf(invoice, today) as Filter;
     }
+
     function storageLabel(status: string): string {
         switch (status) {
             case 'uploaded': return 'Uploaded';
@@ -287,7 +274,6 @@
         expenseType = value;
     }
 
-    /** Line item descriptions the model reads: the fresh extraction, else the stored lines. */
     function currentLines(): string[] {
         if (extraction) return extraction.result.invoice.items.map((item) => item.description);
         try {
@@ -300,7 +286,6 @@
         }
     }
 
-    /** Asks for a suggestion. The automatic ask (`manual` false) is quiet; the button explains its result. */
     async function suggestExpense(manual = false): Promise<void> {
         const supplier = supplierName.trim();
         if (!drawerOpen || !supplier) return;
@@ -323,7 +308,6 @@
             description,
             lines,
         }]).catch(() => null);
-        // An answer that arrives after the user chose a type or closed the drawer is dropped.
         if (run !== expenseRun || !drawerOpen) return;
         if (!manual && (expenseTouched || expenseType !== '')) return;
         const found = result?.suggestions.get('draft');
@@ -333,29 +317,8 @@
         else applyExpenseSuggestion(found);
     }
 
-    function resetExtraction(): void {
-        extractionRun += 1;
-        extraction = null;
-        lastApplied = null;
-        extractionStatus = 'idle';
-        extractionNotice = '';
-        aiBusy = false;
-        aiFound = false;
-        aiNotice = '';
-        aiProvider = '';
-        aiModel = '';
-        aiWarnings = [];
-        isdocFileBusy = false;
-        isdocFileError = '';
-    }
-
-    /**
-     * Applies an extraction through the shared merge rules: empty and
-     * untouched fields are filled, user edits are preserved and reported.
-     * An ISDOC XML found earlier is kept when a later AI read refines fields.
-     */
-    function applyExtraction(result: ExtractionResult, xml: string | null): void {
-        const incoming = formValuesFrom(result.invoice);
+    function applyExtractedDocument(payload: ExtractedDocumentPayload): void {
+        const incoming = formValuesFrom(payload.result.invoice);
         const merged = mergeExtraction(
             { supplierName, invoiceNumber, amount, issueDate, dueDate },
             lastApplied,
@@ -367,102 +330,11 @@
         issueDate = merged.values.issueDate;
         dueDate = merged.values.dueDate;
         lastApplied = incoming;
-        extraction = { result, xml: xml ?? extraction?.xml ?? null };
+        extraction = { result: payload.result, xml: payload.xml ?? extraction?.xml ?? null };
         extractionNotice = merged.preserved.length
             ? `Kept your edits for: ${merged.preserved.join(', ')}.`
             : '';
         void suggestExpense();
-    }
-
-    async function handleFileChange(selected: File | null): Promise<void> {
-        file = selected;
-        resetExtraction();
-        if (!selected) return;
-        const run = ++extractionRun;
-        extractionStatus = 'reading';
-        try {
-            const outcome = await readIsdocFromPdf(selected);
-            if (run !== extractionRun) return;
-            if (outcome.kind === 'unreadable') {
-                extractionStatus = 'unreadable';
-                extractionNotice = outcome.message;
-                return;
-            }
-            if (outcome.kind === 'none') {
-                extractionStatus = 'none';
-                return;
-            }
-            applyExtraction(outcome.result, outcome.xml);
-            extractionStatus = 'found';
-        } catch {
-            if (run !== extractionRun) return;
-            extractionStatus = 'none';
-        }
-    }
-
-    /** Reads a standalone ISDOC file for a PDF that carries none. */
-    async function handleIsdocFileChange(selected: File | null): Promise<void> {
-        if (!selected || isdocFileBusy) return;
-        isdocFileError = '';
-        isdocFileBusy = true;
-        try {
-            const outcome = await readIsdocFile(selected);
-            if (outcome.kind === 'invalid') {
-                isdocFileError = outcome.message;
-                return;
-            }
-            applyExtraction({
-                ...outcome.result,
-                metadata: { ...outcome.result.metadata, origin: 'separate' },
-            }, outcome.xml);
-            extractionStatus = 'found';
-        } catch {
-            isdocFileError = 'The ISDOC file could not be read.';
-        } finally {
-            isdocFileBusy = false;
-        }
-    }
-
-    /** Explicit AI read for PDFs without a usable ISDOC. */
-    async function runAiExtraction(): Promise<void> {
-        if (!file || aiBusy || aiDisabled) return;
-        aiBusy = true;
-        aiFound = false;
-        aiNotice = '';
-        aiWarnings = [];
-        try {
-            const outcome = await readInvoiceWithAi(file);
-            if (outcome.kind === 'found') {
-                applyExtraction({
-                    source: 'ai',
-                    invoice: outcome.invoice,
-                    warnings: outcome.warnings,
-                    metadata: {
-                        provider: outcome.provider,
-                        model: outcome.model,
-                        ...(outcome.usage ? {
-                            promptTokenCount: outcome.usage.promptTokenCount,
-                            candidatesTokenCount: outcome.usage.candidatesTokenCount,
-                            thoughtsTokenCount: outcome.usage.thoughtsTokenCount,
-                            totalTokenCount: outcome.usage.totalTokenCount,
-                        } : {}),
-                    },
-                }, null);
-                aiFound = true;
-                aiProvider = outcome.provider;
-                aiModel = outcome.model;
-                aiWarnings = outcome.warnings;
-            } else if (outcome.kind === 'offline') {
-                aiNotice = 'Connect to the internet to read with AI.';
-            } else if (outcome.kind === 'unavailable') {
-                aiDisabled = true;
-                aiNotice = outcome.message;
-            } else {
-                aiNotice = outcome.message;
-            }
-        } finally {
-            aiBusy = false;
-        }
     }
 
     function openCreate() {
@@ -476,10 +348,14 @@
         description = '';
         expenseType = '';
         formError = '';
-        resetExtraction();
+        extraction = null;
+        lastApplied = null;
+        extractionNotice = '';
+        uploadWidget?.reset();
         resetExpenseSuggestion();
         drawerOpen = true;
     }
+
     function openEdit(invoice: ReceivedInvoice) {
         if (!commandActionsAvailable()) return;
         editing = invoice;
@@ -492,26 +368,32 @@
         description = invoice.description;
         expenseType = invoice.expense_type ?? '';
         formError = '';
-        resetExtraction();
+        extraction = null;
+        lastApplied = null;
+        extractionNotice = '';
+        uploadWidget?.reset();
         resetExpenseSuggestion();
         drawerOpen = true;
     }
-    /** The list only knows an id; the editor needs the whole record. */
+
     async function openEditById(id: string): Promise<void> {
         if (!commandActionsAvailable()) return;
         const invoice = await queryDatabase((repositories) => repositories.invoices.getReceivedInvoice(id));
         if (invoice) openEdit(invoice);
     }
+
     function complete(): boolean {
         return Boolean(supplierName.trim() && invoiceNumber.trim() && String(amount).trim() &&
             parseAmount(amount) > 0 && issueDate && dueDate);
     }
+
     function parseAmount(value: string): number {
         const normalized = String(value).replace(/[\s\u00a0\u202f]/g, '');
         if (!/^\d+(?:[.,]\d{1,2})?$/.test(normalized)) return NaN;
         const parsed = Number(normalized.replace(',', '.'));
         return Number.isFinite(parsed) && parsed <= 1_000_000_000_000 ? parsed : NaN;
     }
+
     async function save() {
         if (saving) return;
         formError = '';
@@ -594,7 +476,7 @@
             drawerOpen = false;
             editing = null;
             file = null;
-            resetExtraction();
+            extraction = null;
             notify.success(status === 'review' ? 'Invoice saved for review' : 'Received invoice saved');
             void runReceivedFileUploads();
         } catch (error) {
@@ -617,7 +499,6 @@
         } catch (error) { console.error('Could not update received invoice', error); notify.error('Could not update the invoice.'); }
     }
 
-    /** Resolves a selection to ids in SQL, so acting on a filtered set needs no loaded rows. */
     async function resolveSelectionIds(selection: InvoiceSelection): Promise<string[]> {
         return queryDatabase((repositories) =>
             repositories.invoices.querySelectionIds({
@@ -657,7 +538,6 @@
         };
     }
 
-    /** The selection dock has already asked, so this removes straight away. */
     async function removeSelection(selection: InvoiceSelection): Promise<void> {
         if (!commandActionsAvailable()) return;
         await removeMany(await resolveSelectionIds(selection));
@@ -687,22 +567,26 @@
         }
     }
 
-    // --- Type the backlog ---
-    /** Received invoices without an expense type, counted in SQL. */
+    // Overdue & untyped counters read from SQLite.
     let untyped = $state(0);
+    let overdueCount = $state(0);
     let typeSheetOpen = $state(false);
 
     $effect(() => {
         void revision;
+        if (loading || !today) return;
         let current = true;
-        void queryDatabase((repositories) => repositories.invoices.countReceivedWithoutExpenseType())
-            .then((count) => { if (current) untyped = count; })
+        void queryDatabase((repositories) => repositories.invoices.queryReceivedOverview({ today }))
+            .then((summary) => {
+                if (!current) return;
+                untyped = summary.untypedCount;
+                overdueCount = summary.overdueCount;
+            })
             .catch(() => undefined);
         return () => { current = false; };
     });
 
     async function writeExpenseTypes(ids: string[], expenseTypeFor: (id: string) => string): Promise<void> {
-        // One submission identity per action: retrying the same Apply stays idempotent.
         const submissionId = crypto.randomUUID();
         await executeLocalCommand(ids.map((id) => ({
             id: crypto.randomUUID(), type: 'RECEIVED_INVOICE_UPDATED', timestamp: Date.now(),
@@ -726,7 +610,6 @@
         });
     }
 
-    /** Restores the empty type the sorted invoices had. */
     async function undoExpenseTypes(ids: string[]): Promise<void> {
         try {
             await writeExpenseTypes(ids, () => '');
@@ -749,6 +632,20 @@
             notify.error(error instanceof Error ? error.message : 'Could not retry the upload.');
         }
     }
+
+    function receivedStatusLine(invoice: ReceivedInvoice, status: Filter): string {
+        const label = status === 'review' ? 'To review' : status === 'overdue' ? 'Overdue' : status === 'paid' ? 'Paid' : 'Unpaid';
+        if (!invoice.due_date) return label;
+        const due = parseISO(invoice.due_date.slice(0, 10));
+        if (Number.isNaN(due.getTime())) return label;
+        if (status === 'paid') return `${label} · was due ${format(due, 'EEE d MMM')}`;
+        const days = differenceInCalendarDays(due, appClock.now());
+        const when = days === 0 ? 'today' : days > 0 ? `in ${days} ${days === 1 ? 'day' : 'days'}` : `${-days} ${days === -1 ? 'day' : 'days'} late`;
+        return `${label} · due ${format(due, 'EEE d MMM')}, ${when}`;
+    }
+
+    const showBeside = $derived(wide.current && selectedId !== null && !drawerOpen);
+    const showDrawer = $derived(!wide.current && selectedId !== null && !drawerOpen);
 </script>
 
 {#snippet statusBadge(row: InvoiceListRow)}
@@ -758,7 +655,9 @@
 {#snippet typeInvoicesAction()}
     {#if untyped > 0}
         <CommandOnly>
-            <Button variant="secondary" size="sm" onclick={() => typeSheetOpen = true}>Type {untyped} invoice{untyped === 1 ? '' : 's'}</Button>
+            <Button variant="secondary" size="sm" onclick={() => (typeSheetOpen = true)}>
+                Type {untyped}
+            </Button>
         </CommandOnly>
     {/if}
 {/snippet}
@@ -767,6 +666,7 @@
     <InvoiceActionsMenu
         label={`received invoice ${row.invoiceNumber}`}
         items={[
+            { label: 'View details', onSelect: () => selectInvoice(row, { view: 'details' }) },
             { label: 'View PDF', onSelect: () => selectInvoice(row, { view: 'pdf' }) },
             { label: 'Edit details', commandOnly: true, onSelect: () => void openEditById(row.id) },
             ...(row.status === 'review'
@@ -785,18 +685,43 @@
     {@const sourceInfo = parseExtractionMetadata(invoice.extraction_metadata)}
     {@const status = displayStatus(invoice)}
     <div class="space-y-5">
-        <div class="flex flex-wrap items-center gap-2">
+        <!-- Mobile hero & primary actions matching Issued -->
+        <section class="md:hidden" aria-label="Received invoice total">
+            <p class="text-[32px] font-semibold leading-tight tracking-tight tabular-nums text-[var(--stor-ink)]">
+                {formatInvoiceAmount(breakdown.total)}
+            </p>
+            <p class="mt-1 text-sm font-medium {status === 'overdue' ? 'text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">
+                {receivedStatusLine(invoice, status)}
+            </p>
+            <div class="mt-4 flex gap-2">
+                {#if status !== 'review' && status !== 'paid'}
+                    <CommandOnly>
+                        <Button class="h-12 flex-1 text-[15px]" onclick={() => void updateStatus(invoice.id, 'paid')}>
+                            <IconCheck class="h-5 w-5" /> Mark paid
+                        </Button>
+                    </CommandOnly>
+                {/if}
+                <Button variant="secondary" class="h-12 text-[15px] {status === 'paid' || status === 'review' ? 'flex-1' : ''}" onclick={() => selectView('pdf')}>
+                    <IconFile class="h-5 w-5" /> PDF
+                </Button>
+            </div>
+        </section>
+
+        <div class="flex flex-wrap items-center gap-2 max-md:hidden">
             <InvoiceStatusBadge {status} />
             <SyncStateBadge entityId={`received_invoice:${invoice.id}`} />
         </div>
 
-        <InvoiceDetailSummary
-            total={breakdown.total}
-            vatTotal={breakdown.vatTotal}
-            issueDate={invoice.issue_date}
-            dueDate={invoice.due_date}
-            taxPointDate={invoice.tax_point_date}
-        />
+        <div class="max-md:hidden">
+            <InvoiceDetailSummary
+                total={breakdown.total}
+                vatTotal={breakdown.vatTotal}
+                issueDate={invoice.issue_date}
+                dueDate={invoice.due_date}
+                taxPointDate={invoice.tax_point_date}
+                {status}
+            />
+        </div>
 
         <section class="grid gap-3 sm:grid-cols-2" aria-label="Supplier and payment">
             <InvoiceDetailCard
@@ -827,8 +752,8 @@
 
         {#if invoice.description}
             <section aria-label="Invoice notes">
-                <h3 class="stor-panel-title pb-2">Notes</h3>
-                <p class="mt-1 whitespace-pre-wrap text-sm text-[var(--stor-muted-text)]">{invoice.description}</p>
+                <h3 class="stor-panel-title pb-1.5">Notes</h3>
+                <p class="whitespace-pre-wrap text-sm text-[var(--stor-muted-text)]">{invoice.description}</p>
             </section>
         {/if}
 
@@ -852,14 +777,14 @@
 
         {#if sourceInfo}
             <section aria-label="Data source">
-                <h3 class="stor-panel-title pb-2">Data source</h3>
-                <div class="mt-2 rounded-xl bg-[var(--stor-surface-muted)] p-3 text-sm text-[var(--stor-ink)]">
+                <h3 class="stor-panel-title pb-1.5">Data source</h3>
+                <div class="rounded-xl bg-[var(--stor-surface-muted)] p-3 text-sm text-[var(--stor-ink)]">
                     <p class="font-semibold">
                         {sourceInfo.source === 'isdoc' ? (sourceInfo.origin === 'separate' ? 'Uploaded ISDOC file' : 'Attached ISDOC') : sourceInfo.source === 'ai' ? `AI (${sourceInfo.provider || 'provider'}${sourceInfo.model ? ` ${sourceInfo.model}` : ''})` : 'Entered manually'}{#if sourceInfo.isdocVersion} · ISDOC {sourceInfo.isdocVersion}{/if}
                     </p>
-                    {#if sourceInfo.warnings.some(warning => warning.message)}
-                        <ul class="mt-1 list-disc space-y-0.5 pl-4 text-xs text-[var(--stor-accent-strong)]">
-                            {#each sourceInfo.warnings.filter(warning => warning.message) as warning}
+                    {#if sourceInfo.warnings.some((warning) => warning.message)}
+                        <ul class="mt-1 list-disc space-y-0.5 pl-4 text-xs text-[var(--stor-warning)]">
+                            {#each sourceInfo.warnings.filter((warning) => warning.message) as warning (warning.message)}
                                 <li>{warning.message}</li>
                             {/each}
                         </ul>
@@ -870,149 +795,148 @@
     </div>
 {/snippet}
 
-<section class="stor-panel" style:overflow="visible" aria-label="Received invoice list">
-    <InvoiceBatchTable
-        direction="received"
-        {today}
-        {revision}
-        {loading}
-        tableLabel="Received invoices"
-        activeId={selectedId}
-        partyLabel="Supplier"
-        statusOptions={[
-            { value: 'all', label: 'All statuses' },
-            { value: 'review', label: 'To review' },
-            { value: 'unpaid', label: 'Unpaid' },
-            { value: 'paid', label: 'Paid' },
-            { value: 'overdue', label: 'Overdue' },
-        ]}
-        emptyTitle="No received invoices yet"
-        emptyDescription="Upload a supplier PDF to track its payment."
-        storageLabel={storageLabel}
-        statusBadge={statusBadge}
-        actions={actionsMenu}
-        onSelect={(row) => selectInvoice(row)}
-        onMarkPaid={markReceivedPaid}
-        onDelete={(selection) => void removeSelection(selection)}
-        deleteLabel="Remove"
-        onCreate={openCreate}
-        createLabel="Upload invoice"
-        showExpenseType
-        toolbar={typeInvoicesAction}
-    />
-</section>
+{#snippet inspectorBody(invoice: ReceivedInvoice)}
+    <div class="mb-4">
+        <SegmentedControl
+            label="Received invoice view"
+            size="sm"
+            value={activeView}
+            options={[{ value: 'details', label: 'Details' }, { value: 'pdf', label: 'PDF' }]}
+            onChange={(value) => selectView(value)}
+        />
+    </div>
+    {#if activeView === 'pdf'}
+        <div class="flex h-[65dvh] min-h-[20rem] flex-col overflow-hidden rounded-xl">
+            <ReceivedInvoicePdfViewer {invoice} active={activeView === 'pdf'} />
+        </div>
+    {:else}
+        {@render detailsPanel(invoice)}
+    {/if}
+{/snippet}
+
+{#snippet inspectorFooter(invoice: ReceivedInvoice)}
+    <CommandOnly>
+        {#if invoice.status !== 'review'}
+            <Button variant="secondary" size="sm" onclick={() => void updateStatus(invoice.id, invoice.status === 'paid' ? 'unpaid' : 'paid')}>
+                Mark {invoice.status === 'paid' ? 'unpaid' : 'paid'}
+            </Button>
+        {/if}
+        {#if invoice.storage_status === 'failed' || invoice.storage_status === 'missing'}
+            <Button variant="secondary" size="sm" onclick={() => void retry(invoice.id)}>Retry upload</Button>
+        {/if}
+        <Button variant="ghost" size="sm" onclick={() => void requestRemoval({ ids: [invoice.id], filters: invoiceRouteState().filters, excludedIds: [], rows: [], count: 1, pageRows: 1 })}>Remove</Button>
+        <Button size="sm" onclick={() => openEdit(invoice)}>Edit details</Button>
+    </CommandOnly>
+{/snippet}
+
+<PageSheet label="Received invoices" fullHeight underAction>
+    <div class="stor-inv-split">
+        <div class="stor-inv-main">
+            <InvoiceBatchTable
+                bind:this={batchTable}
+                direction="received"
+                {overdueCount}
+                {today}
+                {revision}
+                {loading}
+                tableLabel="Received invoices"
+                activeId={selectedId}
+                partyLabel="Supplier"
+                statusOptions={[
+                    { value: 'all', label: 'All statuses' },
+                    { value: 'review', label: 'To review' },
+                    { value: 'unpaid', label: 'Unpaid' },
+                    { value: 'paid', label: 'Paid' },
+                    { value: 'overdue', label: 'Overdue' },
+                ]}
+                emptyTitle="No received invoices yet"
+                emptyDescription="Upload a supplier PDF to track its payment."
+                {storageLabel}
+                {statusBadge}
+                actions={actionsMenu}
+                onSelect={(row) => selectInvoice(row)}
+                onMarkPaid={markReceivedPaid}
+                onDelete={(selection) => void removeSelection(selection)}
+                deleteLabel="Remove"
+                onCreate={openCreate}
+                createLabel="Upload invoice"
+                showExpenseType
+                toolbar={typeInvoicesAction}
+            />
+        </div>
+
+        {#if showBeside}
+            <aside class="stor-inv-aside" aria-label="Selected received invoice">
+                <header class="flex items-start justify-between gap-3 px-5 py-4 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
+                    <div class="min-w-0">
+                        <h2 class="truncate text-base font-semibold text-[var(--stor-ink)]">
+                            {selectedInvoice ? (selectedInvoice.invoice_number || selectedInvoice.file_name || 'Received invoice') : 'Received invoice'}
+                        </h2>
+                        {#if selectedInvoice?.supplier_name}
+                            <p class="truncate text-xs text-[var(--stor-muted-text)]">{selectedInvoice.supplier_name}</p>
+                        {/if}
+                    </div>
+                    <Button variant="ghost" size="icon" aria-label="Close inspector" onclick={clearSelection}>
+                        <IconClose class="h-4 w-4" />
+                    </Button>
+                </header>
+                <div class="stor-inv-scroll px-5 py-4">
+                    {#if selectedInvoice}
+                        {@render inspectorBody(selectedInvoice)}
+                    {:else}
+                        <p class="text-sm text-[var(--stor-muted-text)]">Loading received invoice…</p>
+                    {/if}
+                </div>
+                {#if selectedInvoice}
+                    <footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
+                        {@render inspectorFooter(selectedInvoice)}
+                    </footer>
+                {/if}
+            </aside>
+        {/if}
+    </div>
+</PageSheet>
 
 <Drawer
-    show={selectedId !== null && !drawerOpen}
+    show={showDrawer}
     title={selectedInvoice ? `Received invoice ${selectedInvoice.invoice_number || selectedInvoice.file_name}` : 'Received invoice'}
     description={selectedInvoice?.supplier_name || ''}
     size="lg"
     onClose={clearSelection}
 >
     {#if selectedInvoice}
-        <section role="region" aria-label={`Received invoice ${selectedInvoice.invoice_number || selectedInvoice.file_name}`}>
-            <Tabs.Root value={activeView} onValueChange={(value) => selectView(value as 'details' | 'pdf')}>
-                <Tabs.List class="stor-page-tabs mb-4 inline-grid grid-cols-2" aria-label="Received invoice view" {@attach tabIndicator}>
-                    <Tabs.Trigger value="details" class="stor-page-tab">Details</Tabs.Trigger>
-                    <Tabs.Trigger value="pdf" class="stor-page-tab">PDF</Tabs.Trigger>
-                </Tabs.List>
-                <Tabs.Content value="details">{@render detailsPanel(selectedInvoice)}</Tabs.Content>
-                <Tabs.Content value="pdf">
-                    <div class="flex h-[65dvh] min-h-[20rem] flex-col overflow-hidden rounded-xl">
-                        <ReceivedInvoicePdfViewer invoice={selectedInvoice} active={activeView === 'pdf'} />
-                    </div>
-                </Tabs.Content>
-            </Tabs.Root>
-        </section>
+        {@render inspectorBody(selectedInvoice)}
     {:else}
         <p class="text-sm text-[var(--stor-muted-text)]">Loading received invoice…</p>
     {/if}
     {#snippet footer()}
-        {@const invoice = selectedInvoice}
-        {#if invoice}
-            <CommandOnly>
-                {#if invoice.status !== 'review'}
-                    <Button variant="secondary" size="sm" onclick={() => void updateStatus(invoice.id, invoice.status === 'paid' ? 'unpaid' : 'paid')}>
-                        Mark {invoice.status === 'paid' ? 'unpaid' : 'paid'}
-                    </Button>
-                {/if}
-            </CommandOnly>
-            {#if invoice.storage_status === 'failed' || invoice.storage_status === 'missing'}
-                <CommandOnly>
-                    <Button variant="secondary" size="sm" onclick={() => void retry(invoice.id)}>Retry upload</Button>
-                </CommandOnly>
-            {/if}
-            <CommandOnly>
-                <Button variant="secondary" size="sm" onclick={() => void requestRemoval({ ids: [invoice.id], filters: invoiceRouteState().filters, excludedIds: [], rows: [], count: 1, pageRows: 1 })}>Remove invoice</Button>
-            </CommandOnly>
-            <CommandOnly><Button size="sm" onclick={() => openEdit(invoice)}>Edit details</Button></CommandOnly>
+        {#if selectedInvoice}
+            {@render inspectorFooter(selectedInvoice)}
         {/if}
     {/snippet}
 </Drawer>
 
-<Drawer show={drawerOpen} title={editing ? 'Edit received invoice' : 'Upload received invoice'} size="lg" onClose={() => drawerOpen = false}>
+<CommandDrawer show={drawerOpen} title={editing ? 'Edit received invoice' : 'Upload received invoice'} size="lg" onClose={() => (drawerOpen = false)}>
     <form id="received-invoice-form" class="space-y-4" onsubmit={(event) => { event.preventDefault(); void save(); }}>
-        <!-- The file as one card; tapping it opens the picker. -->
-        <label class="flex min-h-16 cursor-pointer items-center gap-3 rounded-xl bg-[var(--stor-surface-muted)] px-3 py-2.5">
-            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--stor-negative-soft)] text-[var(--stor-negative)]"><IconFilePdf class="h-6 w-6" /></span>
-            <span class="min-w-0 flex-1">
-                <span class="block truncate text-[15px] font-semibold text-[var(--stor-ink)]">{file?.name ?? (editing ? editing.file_name : 'Choose the PDF')}</span>
-                <span class="block text-xs {extractionStatus === 'found' || aiFound ? 'text-[var(--stor-positive)]' : 'text-[var(--stor-muted-text)]'}">{extractionStatus === 'reading' ? 'Reading…' : extractionStatus === 'found' || aiFound ? 'Read from the PDF; check the values' : file || editing ? 'PDF kept with the invoice' : 'PDF, up to 25 MiB'}</span>
-            </span>
-            <span class="shrink-0 text-sm font-semibold text-[var(--stor-accent-text)]">{file || editing ? 'Replace' : 'Choose'}</span>
-            <input type="file" accept="application/pdf,.pdf" class="sr-only" onchange={(event) => { void handleFileChange(event.currentTarget.files?.[0] ?? null); }} />
-        </label>
-        {#if file && extraction?.xml == null && extractionStatus !== 'reading'}
-            <div class="rounded-xl bg-[var(--stor-surface-muted)] p-3 text-sm" role="status">
-                <p class="font-semibold text-[var(--stor-ink)]">{extractionStatus === 'unreadable' ? 'The PDF could not be read' : 'No attached ISDOC found'}</p>
-                <p class="mt-1 text-xs text-[var(--stor-muted-text)]">
-                    {extractionStatus === 'unreadable' ? `${extractionNotice} ` : ''}Choose how to fill the invoice; the fields stay editable.
-                </p>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                    <label class="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--stor-surface)] px-3 text-xs font-semibold text-[var(--stor-ink)] transition hover:bg-[var(--stor-surface-muted)] {isdocFileBusy ? 'pointer-events-none opacity-60' : ''}">
-                        <IconFileUpload class="h-4 w-4" />
-                        {isdocFileBusy ? 'Reading…' : 'Upload ISDOC file'}
-                        <input
-                            type="file"
-                            class="sr-only"
-                            accept=".isdoc,.xml,application/xml,text/xml"
-                            onchange={(event) => {
-                                const input = event.currentTarget;
-                                const picked = input.files?.[0] ?? null;
-                                input.value = '';
-                                void handleIsdocFileChange(picked);
-                            }}
-                        />
-                    </label>
-                    {#if !aiDisabled}
-                        <Button size="sm" variant="secondary" onclick={() => void runAiExtraction()} disabled={aiBusy}>
-                            {aiBusy ? 'Reading…' : aiFound ? 'Read again' : 'Read with AI'}
-                        </Button>
-                    {/if}
-                    <span class="text-xs text-[var(--stor-muted-text)]">or enter the details below manually</span>
-                </div>
-                {#if isdocFileError}<p role="alert" class="mt-2 text-xs text-[var(--stor-accent-strong)]">{isdocFileError}</p>{/if}
-                {#if aiFound}
-                    <p class="mt-2 text-xs text-[var(--stor-positive)]">Filled by AI ({aiProvider}{aiModel ? ` ${aiModel}` : ''}) — check the values.</p>
-                    {#if extractionNotice}<p class="mt-1 text-xs text-[var(--stor-muted-text)]">{extractionNotice}</p>{/if}
-                    {#if aiWarnings.length}
-                        <ul class="mt-2 list-disc space-y-0.5 pl-4 text-xs text-[var(--stor-accent-strong)]">
-                            {#each aiWarnings as warning}
-                                <li>{warning.message}</li>
-                            {/each}
-                        </ul>
-                    {/if}
-                {:else if aiNotice}
-                    <p class="mt-2 text-xs text-[var(--stor-accent-strong)]">{aiNotice}</p>
-                {:else if aiDisabled}
-                    <p class="mt-2 text-xs text-[var(--stor-muted-text)]">AI reading is not configured for this site.</p>
-                {/if}
-            </div>
+        <InvoiceDocumentUpload
+            bind:this={uploadWidget}
+            existingFileName={editing?.file_name ?? ''}
+            label="Choose or drop supplier PDF"
+            validatePdf={validateReceivedPdf}
+            disabled={saving}
+            onFileSelected={(picked) => { file = picked; extraction = null; extractionNotice = ''; }}
+            onExtracted={applyExtractedDocument}
+        />
+
+        {#if extractionNotice}
+            <p class="text-xs text-[var(--stor-muted-text)]" role="status">{extractionNotice}</p>
         {/if}
+
         <div class="grid grid-cols-[minmax(0,1fr)_8.5rem] gap-2">
             <label class="text-sm"><span class="sr-only">Supplier</span><input list="received-invoice-suppliers" placeholder="Supplier" bind:value={supplierName} onblur={() => void suggestExpense()} class="stor-field-control h-11 w-full px-3 text-base" /></label>
-            <label class="text-sm"><span class="sr-only">Amount</span><input type="text" inputmode="decimal" placeholder="Kč" bind:value={amount} class="stor-field-control h-11 w-full px-3 text-right text-base" /></label>
+            <label class="text-sm"><span class="sr-only">Amount</span><input type="text" inputmode="decimal" placeholder="Kč" bind:value={amount} class="stor-field-control h-11 w-full px-3 text-right text-base tabular-nums" /></label>
         </div>
+
         {#if detailsOpen || !invoiceNumber || !dueDate}
             <div class="grid gap-3">
                 <label class="text-sm">Invoice number<input placeholder="From the supplier PDF" bind:value={invoiceNumber} class="stor-field-control mt-1 h-11 w-full px-3 text-base" /></label>
@@ -1024,7 +948,9 @@
         {:else}
             <FoldLine bind:open={detailsOpen} summary={detailsSummary} />
         {/if}
-        <datalist id="received-invoice-suppliers">{#each activeParties(parties) as party}<option value={party.name}>{party.ico ? `${party.name} · IČO ${party.ico}` : party.name}</option>{/each}</datalist>
+
+        <datalist id="received-invoice-suppliers">{#each activeParties(parties) as party (party.id)}<option value={party.name}>{party.ico ? `${party.name} · IČO ${party.ico}` : party.name}</option>{/each}</datalist>
+
         <div class="block text-sm">
             <div class="flex items-center justify-between gap-2">
                 <span id="received-expense-type-label">Expense type (optional)</span>
@@ -1048,24 +974,35 @@
                 {/if}
             </div>
         </div>
+
         {#if !notesOpen && !description}
             <FoldLine bind:open={notesOpen} tone="link" summary="Description" />
         {:else}
-        <label class="block text-sm">Description (optional)<textarea rows="2" bind:value={description} onblur={() => void suggestExpense()} class="mt-1 w-full rounded-lg bg-[var(--stor-surface)] px-3 py-2"></textarea></label>
+            <label class="block text-sm">Description (optional)<textarea rows="2" bind:value={description} onblur={() => void suggestExpense()} class="stor-field-control mt-1 w-full px-3 py-2"></textarea></label>
         {/if}
-                {#if formError}<p role="alert" class="text-sm text-[var(--stor-accent-strong)]">{formError}</p>{/if}
+
+        {#if formError}<Notice tone="negative" role="alert">{formError}</Notice>{/if}
     </form>
-    {#snippet footer()}<Button variant="secondary" onclick={() => drawerOpen = false}>Cancel</Button><Button type="submit" form="received-invoice-form" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : amount.trim() ? `Save · ${amount.trim()} Kč` : 'Save received invoice'}</Button>{/snippet}
-</Drawer>
 
-<TypeInvoicesSheet show={typeSheetOpen && isActive} onClose={() => typeSheetOpen = false} onApply={applyExpenseTypes} />
+    {#snippet footer()}
+        <Button variant="secondary" onclick={() => (drawerOpen = false)}>Cancel</Button>
+        <Button type="submit" form="received-invoice-form" disabled={saving}>
+            {saving ? 'Saving…' : editing ? 'Save changes' : amount.trim() ? `Save · ${amount.trim()} Kč` : 'Save received invoice'}
+        </Button>
+    {/snippet}
+</CommandDrawer>
 
-<CommandConfirmDialog show={pendingRemoval !== null} title={pendingRemoval?.count === 1 ? 'Remove received invoice?' : `Remove ${pendingRemoval?.count ?? 0} received invoices?`}
+<TypeInvoicesSheet show={typeSheetOpen && isActive} onClose={() => (typeSheetOpen = false)} onApply={applyExpenseTypes} />
+
+<CommandConfirmDialog
+    show={pendingRemoval !== null}
+    title={pendingRemoval?.count === 1 ? 'Remove received invoice?' : `Remove ${pendingRemoval?.count ?? 0} received invoices?`}
     message={pendingRemoval?.count === 1
         ? `Remove ${pendingRemoval?.label}? The original PDF is retained in the log.`
         : `Remove these ${pendingRemoval?.count ?? 0} received invoices? The original PDFs are retained in the log.`}
     onConfirm={async () => { const pending = pendingRemoval; pendingRemoval = null; if (pending) await removeMany(pending.ids); }}
-    onCancel={() => pendingRemoval = null} />
+    onCancel={() => (pendingRemoval = null)}
+/>
 
 <CommandConfirmDialog
     show={duplicatePrompt !== null}

@@ -7,6 +7,7 @@ import {
     queryInvoiceSelection,
     queryInvoiceSelectionIds,
     queryInvoiceOverview,
+    queryReceivedOverview,
     type InvoiceListRequest,
     type InvoiceSelectionRequest,
 } from './invoice-list.js';
@@ -64,6 +65,9 @@ export function createInvoiceRepository(session: ReadModelSession) {
         },
         queryOverview(request: { today: string; periodStart: string }) {
             return withTimeout(queryInvoiceOverview(session, request), DB_TIMEOUT_MS, 'Invoice overview query timed out');
+        },
+        queryReceivedOverview(request: { today: string }) {
+            return withTimeout(queryReceivedOverview(session, request), DB_TIMEOUT_MS, 'Received invoice overview query timed out');
         },
         querySelectionIds(request: InvoiceSelectionRequest) {
             return withTimeout(queryInvoiceSelectionIds(session, request), DB_TIMEOUT_MS, 'Invoice selection query timed out');

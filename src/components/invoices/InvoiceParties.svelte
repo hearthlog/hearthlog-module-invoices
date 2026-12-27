@@ -1,66 +1,65 @@
 <script lang="ts">
-    import IconSearch from '~icons/mdi/magnify';
-    import IconContentCopy from '~icons/mdi/content-copy';
-    import IconArrowDown from '~icons/mdi/arrow-down';
-    import IconArrowUp from '~icons/mdi/arrow-up';
-    import IconUnfoldMore from '~icons/mdi/unfold-more-horizontal';
-    import { DataPlaceholder } from "@hearthlog/sdk/ui";
-    import { Button } from "@hearthlog/sdk/ui";
-    import { Drawer } from "@hearthlog/sdk/ui";
-    import { CommandConfirmDialog } from "@hearthlog/sdk/ui";
+    import { MediaQuery } from 'svelte/reactivity';
+    import IconClose from '~icons/mdi/close';
+    import {
+        Badge,
+        Button,
+        CommandConfirmDialog,
+        CommandOnly,
+        DataPlaceholder,
+        Drawer,
+        EmptyState,
+        Notice,
+        PageSheet,
+        SearchField,
+        SegmentedControl,
+    } from '@hearthlog/sdk/ui';
     import InvoiceDetailCard from './InvoiceDetailCard.svelte';
     import InvoicePartyForm from './InvoicePartyForm.svelte';
     import type { InvoicePartyDraft } from './InvoicePartyForm.svelte';
-    import { executeLocalCommand } from '@hearthlog/sdk/data';
-    import { queryDatabase } from '@hearthlog/sdk/data';
-    import type { ExtendedAppEvent } from '@hearthlog/sdk/data';
+    import { executeLocalCommand, queryDatabase, type ExtendedAppEvent } from '@hearthlog/sdk/data';
     import { activeParties, resolveDirectoryParty, type InvoicePartySource } from '../../invoices/document.js';
     import { normalizeIco, normalizePartyName } from '../../invoices/duplicates.js';
-    import { refreshPageData } from '@hearthlog/sdk/runtime';
-    import { notify } from '@hearthlog/sdk/runtime';
+    import { formatInvoiceAmount, formatInvoiceDate } from '../../invoices/format.js';
+    import { navigateInvoices } from '../../invoices/url.js';
+    import { notify, refreshPageData } from '@hearthlog/sdk/runtime';
     import type { Invoice, ReceivedInvoice } from '../../data/invoices.js';
 
-    /**
-     * The party directory. One company record serves both invoice slots; a
-     * merged duplicate stays as a hidden alias so old references still resolve.
-     */
     let {
         parties = [],
         revision = 0,
         loading = false,
+        createRequested = 0,
         onCreateParty,
         onUpdateParty,
     }: {
         parties?: InvoicePartySource[];
         revision?: number;
         loading?: boolean;
-        onCreateParty: (
-            draft: InvoicePartyDraft,
-        ) => Promise<{ id: string; name: string } | null>;
-        onUpdateParty: (
-            draft: InvoicePartyDraft,
-        ) => Promise<{ id: string; name: string } | null>;
+        createRequested?: number;
+        onCreateParty: (draft: InvoicePartyDraft) => Promise<{ id: string; name: string } | null>;
+        onUpdateParty: (draft: InvoicePartyDraft) => Promise<{ id: string; name: string } | null>;
     } = $props();
+
+    const wide = new MediaQuery('min-width: 1160px');
 
     let search = $state('');
     type PartyScope = 'all' | 'customer' | 'supplier' | 'unused';
-    type PartySortKey = 'name' | 'ico' | 'city' | 'customer' | 'supplier';
     let scope = $state<PartyScope>('all');
-    let sortKey = $state<PartySortKey>('name');
-    let sortDesc = $state(false);
-    let editor = $state<
-        { mode: 'create' } | { mode: 'edit'; party: InvoicePartySource } | null
-    >(null);
-    /** The record shown in the details drawer, if any. */
+    let editor = $state<{ mode: 'create' } | { mode: 'edit'; party: InvoicePartySource } | null>(null);
     let selectedId = $state<string | null>(null);
     let removal = $state<InvoicePartySource | null>(null);
-    let merge = $state<{
-        members: InvoicePartySource[];
-        survivorId: string;
-    } | null>(null);
+    let merge = $state<{ members: InvoicePartySource[]; survivorId: string } | null>(null);
     let savingMerge = $state(false);
+    let handledCreateRequest = 0;
 
-    // Invoice references decide the "used as" badges and the delete warning.
+    $effect(() => {
+        if (createRequested === handledCreateRequest) return;
+        const requested = createRequested > handledCreateRequest;
+        handledCreateRequest = createRequested;
+        if (requested) editor = { mode: 'create' };
+    });
+
     let invoices = $state<Invoice[]>([]);
     let receivedInvoices = $state<ReceivedInvoice[]>([]);
     let usageLoading = $state(true);
@@ -88,19 +87,11 @@
     });
 
     const active = $derived(activeParties(parties));
-    // The details drawer follows the directory, so a rename or merge is
-    // reflected without re-opening it, and a removed record closes it.
-    const selected = $derived(
-        active.find((party) => party.id === selectedId) ?? null,
-    );
+    const selected = $derived(active.find((party) => party.id === selectedId) ?? null);
 
-    /** Invoice references per surviving party, split by the slot used. */
     const usage = $derived.by(() => {
         const counts = new Map<string, { supplier: number; customer: number }>();
-        const bump = (
-            id: string | null | undefined,
-            side: 'supplier' | 'customer',
-        ): void => {
+        const bump = (id: string | null | undefined, side: 'supplier' | 'customer'): void => {
             const survivor = resolveDirectoryParty(parties, id)?.id;
             if (!survivor) return;
             const entry = counts.get(survivor) ?? { supplier: 0, customer: 0 };
@@ -115,17 +106,11 @@
         return counts;
     });
 
-    /**
-     * Active records that share an IČO or a normalized name, unioned so a
-     * name-only twin and an IČO twin land in the same group.
-     */
     const duplicateGroups = $derived.by(() => {
         const parent = new Map<string, string>();
         const find = (id: string): string => {
             let root = id;
-            while (parent.get(root) && parent.get(root) !== root) {
-                root = parent.get(root)!;
-            }
+            while (parent.get(root) && parent.get(root) !== root) root = parent.get(root)!;
             return root;
         };
         const union = (left: string, right: string): void => {
@@ -162,64 +147,71 @@
         return active.filter((party) =>
             [party.name, party.ico, party.city, party.dic]
                 .filter(Boolean)
-                .some((value) =>
-                    String(value).toLocaleLowerCase('cs-CZ').includes(needle),
-                ),
+                .some((value) => String(value).toLocaleLowerCase('cs-CZ').includes(needle)),
         );
     });
 
-    const isUnused = (party: InvoicePartySource): boolean => usageCount(party) === 0;
+    function usageCount(party: InvoicePartySource): number {
+        const entry = usage.get(party.id);
+        return entry ? entry.supplier + entry.customer : 0;
+    }
+
     const SCOPES: Array<{ id: PartyScope; label: string; test: (party: InvoicePartySource) => boolean }> = [
         { id: 'all', label: 'All', test: () => true },
         { id: 'customer', label: 'Customers', test: (party) => (usage.get(party.id)?.customer ?? 0) > 0 },
         { id: 'supplier', label: 'Suppliers', test: (party) => (usage.get(party.id)?.supplier ?? 0) > 0 },
-        { id: 'unused', label: 'Unused', test: isUnused },
+        { id: 'unused', label: 'Unused', test: (party) => usageCount(party) === 0 },
     ];
-    const scopeCounts = $derived(
-        Object.fromEntries(SCOPES.map((entry) => [entry.id, filtered.filter(entry.test).length])) as Record<PartyScope, number>,
+
+    const scopeOptions = $derived(
+        SCOPES.map((entry) => ({
+            value: entry.id,
+            label: entry.label,
+            count: filtered.filter(entry.test).length,
+        })),
     );
 
-    function sortValue(party: InvoicePartySource, key: PartySortKey): string | number {
-        switch (key) {
-            case 'customer': return usage.get(party.id)?.customer ?? 0;
-            case 'supplier': return usage.get(party.id)?.supplier ?? 0;
-            case 'ico': return party.ico ?? '';
-            case 'city': return party.city ?? '';
-            default: return party.name;
-        }
-    }
-
-    /** Filtered by the scope tab and ordered by the chosen column; empty values sort last. */
     const rows = $derived.by(() => {
         const test = SCOPES.find((entry) => entry.id === scope)?.test ?? (() => true);
-        const direction = sortDesc ? -1 : 1;
-        return filtered.filter(test).sort((left, right) => {
-            const a = sortValue(left, sortKey);
-            const b = sortValue(right, sortKey);
-            if (typeof a === 'number' && typeof b === 'number') return (a - b) * direction || left.name.localeCompare(right.name, 'cs-CZ');
-            if (!a && b) return 1;
-            if (a && !b) return -1;
-            return String(a).localeCompare(String(b), 'cs-CZ') * direction;
-        });
+        return filtered.filter(test).sort((left, right) => left.name.localeCompare(right.name, 'cs-CZ'));
     });
 
     const duplicateIds = $derived(new Set(duplicateGroups.flat().map((party) => party.id)));
 
-    const SORT_COLUMNS: Array<{ key: PartySortKey; label: string; right: boolean }> = [
-        { key: 'name', label: 'Name', right: false },
-        { key: 'ico', label: 'IČO', right: false },
-        { key: 'city', label: 'Address', right: false },
-        { key: 'customer', label: 'As customer', right: true },
-        { key: 'supplier', label: 'As supplier', right: true },
-    ];
-
-    function sortBy(key: PartySortKey): void {
-        if (sortKey === key) sortDesc = !sortDesc;
-        else {
-            sortKey = key;
-            sortDesc = key === 'customer' || key === 'supplier';
+    /** Inline invoice history for the selected party (latest 10 across issued & received). */
+    const selectedHistory = $derived.by(() => {
+        const party = selected;
+        if (!party) return [];
+        const list: Array<{ id: string; tab: 'issued' | 'received'; number: string; date: string; amount: number; role: string }> = [];
+        for (const inv of invoices) {
+            const cust = resolveDirectoryParty(parties, inv.customer_id)?.id;
+            const supp = resolveDirectoryParty(parties, inv.supplier_id)?.id;
+            if (cust === party.id || supp === party.id) {
+                list.push({
+                    id: inv.id,
+                    tab: 'issued',
+                    number: inv.invoice_number,
+                    date: inv.issue_date,
+                    amount: inv.amount,
+                    role: cust === party.id ? 'Customer' : 'Supplier',
+                });
+            }
         }
-    }
+        for (const inv of receivedInvoices) {
+            const supp = resolveDirectoryParty(parties, inv.supplier_id)?.id;
+            if (supp === party.id) {
+                list.push({
+                    id: inv.id,
+                    tab: 'received',
+                    number: inv.invoice_number || inv.file_name || 'Received',
+                    date: inv.issue_date,
+                    amount: inv.amount,
+                    role: 'Supplier (received)',
+                });
+            }
+        }
+        return list.sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10);
+    });
 
     function initials(name: string): string {
         return name
@@ -231,50 +223,20 @@
             .join('');
     }
 
-    function sortState(key: PartySortKey): 'ascending' | 'descending' | 'none' {
-        return sortKey === key ? (sortDesc ? 'descending' : 'ascending') : 'none';
-    }
-
-    /** The details drawer's invoice references, one line per slot. */
-    const selectedUsage = $derived.by((): string[] => {
-        const party = selected;
-        if (!party) return [];
-        const entry = usage.get(party.id);
-        if (!entry) return [];
-        const lines: string[] = [];
-        if (entry.supplier) {
-            lines.push(
-                `${entry.supplier} invoice${entry.supplier === 1 ? '' : 's'} as supplier`,
-            );
-        }
-        if (entry.customer) {
-            lines.push(
-                `${entry.customer} invoice${entry.customer === 1 ? '' : 's'} as customer`,
-            );
-        }
-        return lines;
-    });
-
     function usageLabel(party: InvoicePartySource): string {
         const entry = usage.get(party.id);
         if (!entry) return 'Unused';
         const parts: string[] = [];
-        if (entry.supplier) parts.push(`${entry.supplier}× supplier`);
         if (entry.customer) parts.push(`${entry.customer}× customer`);
+        if (entry.supplier) parts.push(`${entry.supplier}× supplier`);
         return parts.join(' · ');
     }
 
-    function usageCount(party: InvoicePartySource): number {
-        const entry = usage.get(party.id);
-        return entry ? entry.supplier + entry.customer : 0;
-    }
-
-    // The page-level handlers already notify; closing the editor is all that
-    // is left here.
     async function saveCreated(draft: InvoicePartyDraft) {
         const saved = await onCreateParty(draft);
         if (!saved) return null;
         editor = null;
+        selectedId = saved.id;
         return saved;
     }
 
@@ -304,18 +266,12 @@
         }
     }
 
-    /**
-     * Merges every other member into the chosen survivor with one alias event
-     * each: old invoice references resolve forward and stay undoable.
-     */
     async function mergeGroup(): Promise<void> {
         const target = merge;
         if (!target || savingMerge) return;
         savingMerge = true;
         try {
-            const losers = target.members.filter(
-                (party) => party.id !== target.survivorId,
-            );
+            const losers = target.members.filter((party) => party.id !== target.survivorId);
             const events = losers.map(
                 (party): ExtendedAppEvent => ({
                     id: crypto.randomUUID(),
@@ -327,237 +283,258 @@
             await executeLocalCommand(events);
             await refreshPageData('app:invoices');
             merge = null;
-            notify.success(
-                losers.length === 1
-                    ? 'Duplicate party merged'
-                    : `${losers.length} duplicate parties merged`,
-            );
+            notify.success(losers.length === 1 ? 'Duplicate party merged' : `${losers.length} duplicate parties merged`);
         } catch {
             notify.error('The parties could not be merged.');
         } finally {
             savingMerge = false;
         }
     }
+
+    const showBeside = $derived(wide.current && selected !== null && editor === null);
+    const showDrawer = $derived(!wide.current && selected !== null && editor === null);
 </script>
 
-{#if loading || usageLoading}
-    <section class="stor-panel p-[var(--stor-panel-padding)]" aria-label="Loading parties">
-        <DataPlaceholder rows={5} label="Loading parties" />
-    </section>
-{:else}
-    <section class="stor-panel" style:overflow="visible" aria-label="Party directory">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-2.5 px-[var(--stor-panel-padding)] py-3.5">
-            <label class="flex h-10 w-full max-w-[19rem] items-center gap-2.5 rounded-[10px] bg-[var(--stor-surface-well)] shadow-[var(--stor-field-inset),inset_0_-1.5px_0_var(--stor-field-line)] px-3 text-[var(--stor-muted-text)] focus-within:ring-2 focus-within:ring-[var(--stor-focus)]">
-                <IconSearch class="h-4 w-4 shrink-0" />
-                <input id="party-search" type="search" aria-label="Search parties" placeholder="Name, IČO, city…" bind:value={search} class="min-w-0 flex-1 bg-transparent text-sm text-[var(--stor-ink)] outline-none placeholder:text-[var(--stor-muted-text)]" />
-            </label>
-            <div class="stor-segmented-control flex items-center max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:rounded-2xl" role="group" aria-label="Show parties used as">
-                {#each SCOPES as entry (entry.id)}
-                    <button type="button" aria-pressed={scope === entry.id} onclick={() => (scope = entry.id)} class="stor-segmented-option whitespace-nowrap max-sm:rounded-xl max-sm:px-1">
-                        {entry.label}<span class="stor-tab-count ml-1.5">{scopeCounts[entry.id]}</span>
-                    </button>
-                {/each}
+{#snippet partyInspectorBody(party: InvoicePartySource)}
+    <div class="space-y-5">
+        <section class="grid gap-3 sm:grid-cols-2" aria-label="Party details">
+            <InvoiceDetailCard label="Address" details={[party.street, party.city].filter(Boolean)} emptyText="Not set" />
+            <InvoiceDetailCard label="Company ID (IČO)" title={party.ico} emptyText="Not set" />
+            <InvoiceDetailCard label="VAT ID (DIČ)" title={party.dic ?? ''} emptyText="Not set" />
+            <InvoiceDetailCard label="Bank account" title={party.bank_account ?? ''} emptyText="Not set" />
+            {#if party.registration}
+                <div class="sm:col-span-2">
+                    <InvoiceDetailCard label="Registration footer" details={[party.registration]} />
+                </div>
+            {/if}
+        </section>
+
+        <section aria-label="Recent invoices for this party">
+            <h3 class="stor-section-title mb-2">Invoice history</h3>
+            {#if selectedHistory.length === 0}
+                <p class="text-sm text-[var(--stor-muted-text)]">Not referenced on any invoice yet.</p>
+            {:else}
+                <ul class="divide-y divide-[color-mix(in_srgb,var(--stor-border)_65%,transparent)]">
+                    {#each selectedHistory as item (item.tab + ':' + item.id)}
+                        <li>
+                            <button
+                                type="button"
+                                class="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2.5 text-left text-sm transition hover:bg-[var(--stor-surface-hover)]"
+                                onclick={() => navigateInvoices({ tab: item.tab, invoice: item.id, view: 'details' }, 'push')}
+                            >
+                                <span class="min-w-0">
+                                    <span class="block truncate font-medium text-[var(--stor-ink)]">{item.number}</span>
+                                    <span class="block text-xs text-[var(--stor-muted-text)]">{item.role} · {formatInvoiceDate(item.date)}</span>
+                                </span>
+                                <span class="shrink-0 font-semibold tabular-nums text-[var(--stor-ink)]">
+                                    {formatInvoiceAmount(item.amount)}
+                                </span>
+                            </button>
+                        </li>
+                    {/each}
+                </ul>
+            {/if}
+        </section>
+    </div>
+{/snippet}
+
+{#snippet partyInspectorFooter(party: InvoicePartySource)}
+    <CommandOnly>
+        <Button variant="ghost" size="sm" onclick={() => (removal = party)}>Remove</Button>
+        <Button size="sm" onclick={() => (editor = { mode: 'edit', party })}>Edit party</Button>
+    </CommandOnly>
+{/snippet}
+
+<PageSheet label="Party directory" fullHeight underAction>
+    {#if loading || usageLoading}
+        <div class="p-5"><DataPlaceholder rows={6} label="Loading parties" /></div>
+    {:else}
+        <div class="stor-inv-split">
+            <div class="stor-inv-main">
+                <div class="stor-inv-bar shrink-0">
+                    <SearchField
+                        compact
+                        shortcut="/"
+                        class="min-w-[11rem] flex-1 sm:max-w-[18rem]"
+                        placeholder="Search name, IČO, city…"
+                        ariaLabel="Search parties"
+                        bind:value={search}
+                    />
+                    <div class="mobile-scroll min-w-0 max-w-full overflow-x-auto max-sm:order-3 max-sm:w-full">
+                        <SegmentedControl
+                            label="Show parties used as"
+                            size="sm"
+                            options={scopeOptions}
+                            value={scope}
+                            onChange={(value) => (scope = value)}
+                        />
+                    </div>
+                    <span class="ml-auto hidden text-xs tabular-nums text-[var(--stor-muted-text)] md:inline" role="status">
+                        {rows.length} of {active.length}
+                    </span>
+                </div>
+
+                <div class="stor-inv-scroll pb-24 lg:pb-6">
+                    {#if duplicateGroups.length > 0}
+                        <div class="space-y-2 px-4 pt-3">
+                            {#each duplicateGroups as group (group[0]?.id)}
+                                <Notice tone="warning" title={`${group.length} records look like one company`}>
+                                    {group.map((member) => member.name).join(' · ')}{#if group[0]?.ico} · IČO {group[0].ico}{/if}
+                                    {#snippet action()}
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            onclick={() =>
+                                                (merge = {
+                                                    members: group,
+                                                    survivorId: [...group].sort((a, b) => usageCount(b) - usageCount(a))[0]!.id,
+                                                })}
+                                        >
+                                            Review & merge
+                                        </Button>
+                                    {/snippet}
+                                </Notice>
+                            {/each}
+                        </div>
+                    {/if}
+
+                    {#if merge}
+                        <section class="mx-4 mt-3 rounded-xl bg-[var(--stor-surface-muted)] p-4" aria-label="Merge parties">
+                            <h2 class="text-sm font-semibold text-[var(--stor-ink)]">Merge duplicate parties</h2>
+                            <p class="mt-0.5 text-xs text-[var(--stor-muted-text)]">
+                                Choose the record to keep. Others become aliases so existing invoices still resolve.
+                            </p>
+                            <div class="mt-3 space-y-2">
+                                {#each merge.members as member (member.id)}
+                                    <label class="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[var(--stor-surface)] p-3 text-sm">
+                                        <input
+                                            type="radio"
+                                            name="merge-survivor"
+                                            class="mt-1"
+                                            checked={merge.survivorId === member.id}
+                                            onchange={() => (merge = merge ? { ...merge, survivorId: member.id } : null)}
+                                        />
+                                        <span class="min-w-0">
+                                            <span class="block font-semibold text-[var(--stor-ink)]">{member.name}{#if member.ico} · IČO {member.ico}{/if}</span>
+                                            <span class="block text-xs text-[var(--stor-muted-text)]">
+                                                {[member.street, member.city].filter(Boolean).join(', ')} · {usageLabel(member)}
+                                            </span>
+                                        </span>
+                                    </label>
+                                {/each}
+                            </div>
+                            <div class="mt-3 flex justify-end gap-2">
+                                <Button variant="ghost" size="sm" onclick={() => (merge = null)}>Cancel</Button>
+                                <Button size="sm" disabled={savingMerge} onclick={() => void mergeGroup()}>
+                                    {savingMerge ? 'Merging…' : 'Merge duplicates'}
+                                </Button>
+                            </div>
+                        </section>
+                    {/if}
+
+                    {#if rows.length === 0}
+                        <div class="p-6">
+                            <EmptyState
+                                title={active.length === 0 ? 'No parties yet' : 'No matching parties'}
+                                description={active.length === 0
+                                    ? 'Add the companies you bill or buy from; one record serves both sides of an invoice.'
+                                    : 'Adjust the search or scope filter to find a company.'}
+                                surface={false}
+                            >
+                                {#if active.length === 0}
+                                    <CommandOnly>
+                                        <Button onclick={() => (editor = { mode: 'create' })}>Add party</Button>
+                                    </CommandOnly>
+                                {/if}
+                            </EmptyState>
+                        </div>
+                    {:else}
+                        <div role="list" aria-label="Parties">
+                            {#each rows as party (party.id)}
+                                {@const entry = usage.get(party.id)}
+                                <div
+                                    role="listitem"
+                                    class="group flex min-h-16 items-center gap-3 px-4 py-2.5 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_55%,transparent)] transition hover:bg-[var(--stor-surface-hover)] {selectedId === party.id ? 'bg-[var(--stor-accent-soft)]' : ''}"
+                                >
+                                    <button
+                                        type="button"
+                                        data-party-open={party.id}
+                                        aria-current={selectedId === party.id ? 'true' : undefined}
+                                        aria-label={`View party ${party.name}`}
+                                        onclick={() => (selectedId = party.id)}
+                                        class="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] rounded-lg"
+                                    >
+                                        <span class="stor-monogram" aria-hidden="true">{initials(party.name) || '·'}</span>
+                                        <span class="min-w-0 flex-1">
+                                            <span class="flex flex-wrap items-center gap-2">
+                                                <span class="truncate text-sm font-semibold text-[var(--stor-ink)]">{party.name}</span>
+                                                {#if duplicateIds.has(party.id)}
+                                                    <Badge variant="warning">Duplicate?</Badge>
+                                                {/if}
+                                            </span>
+                                            <span class="block truncate text-xs text-[var(--stor-muted-text)]">
+                                                {[
+                                                    party.ico ? `IČO ${party.ico}` : '',
+                                                    party.dic ? `DIČ ${party.dic}` : '',
+                                                    party.city || '',
+                                                ].filter(Boolean).join(' · ') || 'No company details'}
+                                            </span>
+                                        </span>
+                                    </button>
+
+                                    <div class="hidden shrink-0 items-center gap-4 text-right text-xs tabular-nums text-[var(--stor-muted-text)] sm:flex">
+                                        {#if entry?.customer}<span>{entry.customer}× cust</span>{/if}
+                                        {#if entry?.supplier}<span>{entry.supplier}× supp</span>{/if}
+                                        {#if !entry}<span class="opacity-60">Unused</span>{/if}
+                                    </div>
+
+                                    <CommandOnly>
+                                        <div class="hidden shrink-0 gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 md:flex">
+                                            <Button variant="ghost" size="sm" onclick={() => (editor = { mode: 'edit', party })}>Edit</Button>
+                                        </div>
+                                    </CommandOnly>
+                                </div>
+                            {/each}
+                        </div>
+                    {/if}
+                </div>
             </div>
-            <span class="ml-auto text-sm text-[var(--stor-muted-text)]" role="status">{rows.length} of {active.length} parties</span>
-            {#if editor?.mode !== 'create'}
-                <Button size="sm" onclick={() => (editor = { mode: 'create' })}>Add party</Button>
+
+            {#if showBeside && selected}
+                <aside class="stor-inv-aside" aria-label={`Party ${selected.name}`}>
+                    <header class="flex items-start justify-between gap-3 px-5 py-4 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
+                        <div class="min-w-0">
+                            <h2 class="truncate text-base font-semibold text-[var(--stor-ink)]">{selected.name}</h2>
+                            <p class="truncate text-xs text-[var(--stor-muted-text)]">{usageLabel(selected)}</p>
+                        </div>
+                        <Button variant="ghost" size="icon" aria-label="Close party details" onclick={() => (selectedId = null)}>
+                            <IconClose class="h-4 w-4" />
+                        </Button>
+                    </header>
+                    <div class="stor-inv-scroll px-5 py-4">
+                        {@render partyInspectorBody(selected)}
+                    </div>
+                    <footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
+                        {@render partyInspectorFooter(selected)}
+                    </footer>
+                </aside>
             {/if}
         </div>
-        {#if duplicateGroups.length}
-            <div class="mx-[var(--stor-panel-padding)] mb-3.5 flex flex-col gap-2" aria-label="Possible duplicate parties">
-                {#each duplicateGroups as group (group[0]?.id)}
-                    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-[var(--stor-warning-soft,var(--stor-surface-muted))] px-3.5 py-3 text-sm">
-                        <IconContentCopy class="h-4 w-4 shrink-0 text-[var(--stor-warning)]" />
-                        <span class="min-w-0 flex-1 text-[var(--stor-ink)]">
-                            <strong class="font-semibold">{group.length} records look like one company.</strong>
-                            <span class="text-[var(--stor-muted-text)]">{group.map((member) => member.name).join(' · ')}{#if group[0]?.ico} share IČO {group[0].ico}{/if}</span>
-                        </span>
-                        <Button
-                            variant="secondary"
-                            size="sm"
-                            onclick={() =>
-                                (merge = {
-                                    members: group,
-                                    survivorId: [...group].sort((left, right) => usageCount(right) - usageCount(left))[0]!.id,
-                                })}
-                        >
-                            Review and merge
-                        </Button>
-                    </div>
-                {/each}
-            </div>
-        {/if}
-    {#if merge}
-        <section class="mx-[var(--stor-panel-padding)] mb-3.5 rounded-xl bg-[var(--stor-surface-muted)] p-4" aria-label="Merge parties">
-            <h2 class="stor-panel-title">Merge duplicate parties</h2>
-            <p class="mt-1 text-xs text-[var(--stor-muted-text)]">
-                Choose the record to keep. The others become aliases, and existing invoices still resolve.
-            </p>
-            <div class="mt-3 space-y-2">
-                {#each merge.members as member (member.id)}
-                    <label class="flex items-start gap-2 rounded-xl bg-[var(--stor-surface)] p-3 text-sm shadow-[var(--stor-shadow-sm)]">
-                        <input
-                            type="radio"
-                            name="merge-survivor"
-                            class="mt-0.5"
-                            checked={merge.survivorId === member.id}
-                            onchange={() => (merge = merge ? { ...merge, survivorId: member.id } : null)}
-                        />
-                        <span class="min-w-0">
-                            <span class="block font-semibold text-[var(--stor-ink)]">{member.name}{#if member.ico} · IČO {member.ico}{/if}</span>
-                            <span class="block text-xs text-[var(--stor-muted-text)]">
-                                {[member.street, member.city].filter(Boolean).join(', ')} · {usageLabel(member)}
-                            </span>
-                        </span>
-                    </label>
-                {/each}
-            </div>
-            <div class="mt-3 flex justify-end gap-2">
-                <Button variant="secondary" size="sm" onclick={() => (merge = null)}>Cancel</Button>
-                <Button size="sm" disabled={savingMerge} onclick={() => void mergeGroup()}>
-                    {savingMerge ? 'Merging…' : 'Merge duplicates'}
-                </Button>
-            </div>
-        </section>
     {/if}
-
-    {#if rows.length === 0}
-        <div class="px-6 py-12 text-center">
-            <p class="font-semibold text-[var(--stor-ink)]">{active.length === 0 ? 'No parties yet' : 'No matching parties'}</p>
-            <p class="mt-1 text-sm text-[var(--stor-muted-text)]">
-                {active.length === 0
-                    ? 'Add the companies you bill or buy from; one record serves both sides of an invoice.'
-                    : 'Adjust the search or the filter to find a company.'}
-            </p>
-        </div>
-    {:else}
-        <div class="overflow-x-auto">
-            <table class="w-full min-w-[56rem] table-fixed border-collapse text-left text-sm" aria-label="Party directory">
-                <colgroup>
-                    <col />
-                    <col class="w-28" />
-                    <col class="w-[15rem]" />
-                    <col class="w-28" />
-                    <col class="w-28" />
-                    <col class="w-48" />
-                </colgroup>
-                <thead class="stor-overline bg-[var(--stor-surface-muted)]">
-                    <tr class="h-[38px]">
-                        {#each SORT_COLUMNS as column (column.key)}
-                            <th scope="col" class="px-4 {column.right ? 'text-right' : ''}" aria-sort={sortState(column.key)}>
-                                <button type="button" onclick={() => sortBy(column.key)} class="inline-flex items-center gap-1 font-[inherit] [text-transform:inherit] hover:text-[var(--stor-accent-strong)] focus-visible:outline-2 focus-visible:outline-[var(--stor-focus)]" aria-label={`Sort by ${column.label}`}>
-                                    {column.label}
-                                    {#if sortKey === column.key}
-                                        {#if sortDesc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}
-                                    {:else}<IconUnfoldMore class="h-3.5 w-3.5 opacity-50" />{/if}
-                                </button>
-                            </th>
-                        {/each}
-                        <th scope="col" class="px-4"><span class="sr-only">Actions</span></th>
-                    </tr>
-                </thead>
-                <tbody class="">
-                    {#each rows as party (party.id)}
-                        {@const entry = usage.get(party.id)}
-                        <tr class="group h-16 transition-colors hover:bg-[var(--stor-surface-muted)]/70 {selectedId === party.id ? 'bg-[var(--stor-accent-soft)]' : ''}">
-                            <td class="px-4 py-2">
-                                <button
-                                    type="button"
-                                    data-party-open={party.id}
-                                    aria-label={`View party ${party.name}`}
-                                    aria-current={selectedId === party.id ? 'true' : undefined}
-                                    onclick={() => (selectedId = party.id)}
-                                    class="flex w-full min-w-0 items-center gap-3 text-left"
-                                >
-                                    <span class="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-[var(--stor-surface-muted)] text-xs font-semibold tracking-wide text-[var(--stor-muted-text)] shadow-[inset_0_0_0_1.5px_var(--stor-field-line)]" aria-hidden="true">{initials(party.name)}</span>
-                                    <span class="flex min-w-0 flex-col">
-                                        <span class="truncate font-medium text-[var(--stor-ink)] group-hover:underline group-hover:decoration-[var(--stor-border-strong)] group-hover:underline-offset-4">
-                                            {party.name}
-                                            {#if duplicateIds.has(party.id)}<span class="ml-2 rounded-full bg-[var(--stor-warning-soft,var(--stor-surface-muted))] px-1.5 py-0.5 align-[1px] text-[11px] font-semibold text-[var(--stor-warning)]">Duplicate?</span>{/if}
-                                        </span>
-                                        <span class="truncate text-xs text-[var(--stor-muted-text)]">{party.dic ? `DIČ ${party.dic}` : 'No VAT ID'}</span>
-                                    </span>
-                                </button>
-                            </td>
-                            <td class="whitespace-nowrap px-4 py-2 tabular-nums text-[var(--stor-muted-text)]">{party.ico || '—'}</td>
-                            <td class="px-4 py-2">
-                                <span class="block truncate">{party.street || '—'}</span>
-                                {#if party.city}<span class="block truncate text-xs text-[var(--stor-muted-text)]">{party.city}</span>{/if}
-                            </td>
-                            <td class="px-4 py-2 text-right tabular-nums {entry?.customer ? 'font-semibold' : 'text-[var(--stor-faint-text)]'}">{entry?.customer || '—'}</td>
-                            <td class="px-4 py-2 text-right tabular-nums {entry?.supplier ? 'font-semibold' : 'text-[var(--stor-faint-text)]'}">{entry?.supplier || '—'}</td>
-                            <td class="px-4 py-2 text-right">
-                                <div class="flex justify-end gap-1.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-                                    <Button variant="secondary" size="sm" onclick={() => (editor = { mode: 'edit', party })}>Edit</Button>
-                                    <Button variant="secondary" size="sm" onclick={() => (removal = party)}>Remove</Button>
-                                </div>
-                            </td>
-                        </tr>
-                    {/each}
-                </tbody>
-            </table>
-        </div>
-    {/if}
-    <p class="px-[var(--stor-panel-padding)] py-3 text-xs text-[var(--stor-muted-text)]">One company record serves both invoice slots. Issued documents keep the details they were saved with.</p>
-    </section>
-{/if}
+</PageSheet>
 
 <Drawer
-    show={selected !== null && editor === null}
+    show={showDrawer}
     title={selected?.name ?? 'Party'}
     description={selected ? usageLabel(selected) : ''}
     onClose={() => (selectedId = null)}
 >
     {#if selected}
-        {@const party = selected}
-        <section class="grid gap-3 sm:grid-cols-2" aria-label="Party details">
-            <InvoiceDetailCard
-                label="Address"
-                details={[party.street, party.city].filter(Boolean)}
-                emptyText="Not set"
-            />
-            <InvoiceDetailCard
-                label="Company ID (IČO)"
-                title={party.ico}
-                emptyText="Not set"
-            />
-            <InvoiceDetailCard
-                label="VAT ID (DIČ)"
-                title={party.dic ?? ''}
-                emptyText="Not set"
-            />
-            <InvoiceDetailCard
-                label="Bank account"
-                title={party.bank_account ?? ''}
-                emptyText="Not set"
-            />
-            <InvoiceDetailCard
-                label="Registration footer"
-                details={party.registration ? [party.registration] : []}
-                emptyText="Not set"
-            />
-            <InvoiceDetailCard
-                label="Used on invoices"
-                details={selectedUsage}
-                emptyText="Not used on any invoice yet"
-            />
-        </section>
+        {@render partyInspectorBody(selected)}
     {/if}
     {#snippet footer()}
         {#if selected}
-            <Button
-                variant="secondary"
-                size="sm"
-                onclick={() => (removal = selected)}
-            >
-                Remove
-            </Button>
-            <Button
-                size="sm"
-                onclick={() => (editor = { mode: 'edit', party: selected })}
-            >
-                Edit party
-            </Button>
+            {@render partyInspectorFooter(selected)}
         {/if}
     {/snippet}
 </Drawer>
