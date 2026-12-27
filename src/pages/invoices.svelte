@@ -1,5 +1,4 @@
 <script lang="ts">
-    import IconClose from "~icons/mdi/close";
     import IconPlus from "~icons/mdi/plus";
     import IconUpload from "~icons/mdi/upload-outline";
     import {
@@ -79,7 +78,6 @@
     const invoiceTab = $derived(invoiceRouteState().tab);
     const today = $derived(invoiceToday(appClock.now()));
     const phone = new MediaQuery('max-width: 767px');
-    const wide = new MediaQuery('min-width: 1160px');
 
     let issuedListRef = $state<ReturnType<typeof InvoiceListPanel>>();
     let receivedRef = $state<ReturnType<typeof ReceivedInvoices>>();
@@ -606,8 +604,7 @@
     }
 
     const invoiceFormOpen = $derived(isAddingInvoice || isImportingInvoice || !!editingInvoice || !!cloningInvoice);
-    const showIssuedBeside = $derived(invoiceTab === 'issued' && wide.current && selectedInvoiceId !== null && !invoiceFormOpen);
-    const showIssuedDrawer = $derived(invoiceTab === 'issued' && !wide.current && selectedInvoiceId !== null && !invoiceFormOpen);
+    const showIssuedDrawer = $derived(invoiceTab === 'issued' && selectedInvoiceId !== null && !invoiceFormOpen);
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -655,7 +652,6 @@
         </CommandOnly>
     </PageHeader>
 
-    <!-- Issued tab: single PageSheet with beside split inspector at >= 1160px -->
     <div class="flex min-h-0 flex-1 flex-col" class:hidden={invoiceTab !== 'issued'}>
         <PageSheet label="Issued invoices" fullHeight underAction>
             <div class="stor-inv-split">
@@ -677,38 +673,6 @@
                         onImport={startImportInvoice}
                     />
                 </div>
-
-                {#if showIssuedBeside}
-                    <aside class="stor-inv-aside" aria-label="Selected invoice">
-                        <header class="flex items-start justify-between gap-3 px-5 py-4 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
-                            <div class="min-w-0">
-                                <h2 class="truncate text-base font-semibold text-[var(--stor-ink)]">
-                                    {selectedInvoice ? `Invoice ${selectedInvoice.invoice_number}` : 'Invoice'}
-                                </h2>
-                                {#if selectedInvoice}
-                                    <p class="truncate text-xs text-[var(--stor-muted-text)]">
-                                        {resolveInvoiceParty(selectedInvoice, parties, 'customer')?.name ?? 'No customer'}
-                                    </p>
-                                {/if}
-                            </div>
-                            <Button variant="ghost" size="icon" aria-label="Close inspector" onclick={clearInvoiceSelection}>
-                                <IconClose class="h-4 w-4" />
-                            </Button>
-                        </header>
-                        <div class="stor-inv-scroll px-5 py-4">
-                            {#if selectedInvoice}
-                                {@render issuedInspectorBody(selectedInvoice)}
-                            {:else}
-                                <p class="text-sm text-[var(--stor-muted-text)]">Loading invoice…</p>
-                            {/if}
-                        </div>
-                        {#if selectedInvoice}
-                            <footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
-                                {@render invoiceFooter()}
-                            </footer>
-                        {/if}
-                    </aside>
-                {/if}
             </div>
         </PageSheet>
     </div>
@@ -793,7 +757,7 @@
     />
 {/snippet}
 
-{#snippet issuedInspectorBody(invoice: Invoice)}
+{#snippet issuedDrawerBody(invoice: Invoice)}
     <div class="mb-4 {invoiceView === 'details' ? 'max-md:hidden' : ''}">
         <SegmentedControl
             label="Invoice view"
@@ -827,12 +791,11 @@
     show={showIssuedDrawer}
     title={selectedInvoice ? `Invoice ${selectedInvoice.invoice_number}` : 'Invoice'}
     description={selectedInvoice ? resolveInvoiceParty(selectedInvoice, parties, 'customer')?.name ?? 'No customer' : ''}
-    size="lg"
     onClose={clearInvoiceSelection}
     footer={phone.current ? undefined : invoiceFooter}
 >
     {#if selectedInvoice}
-        {@render issuedInspectorBody(selectedInvoice)}
+        {@render issuedDrawerBody(selectedInvoice)}
     {:else}
         <p class="text-sm text-[var(--stor-muted-text)]">Loading invoice…</p>
     {/if}

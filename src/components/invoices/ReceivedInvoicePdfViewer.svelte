@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { onDestroy } from "svelte";
     import IconAlert from "~icons/mdi/alert-circle-outline";
     import IconDownload from "~icons/mdi/download-outline";
     import IconLoading from "~icons/mdi/loading";
@@ -10,69 +9,43 @@
 
     let {
         invoice = null,
+        file = null,
         active = true,
     }: {
         invoice?: ReceivedInvoice | null;
+        file?: File | null;
         active?: boolean;
     } = $props();
 
     let url = $state<string | null>(null);
     let loading = $state(false);
     let error = $state("");
-    let loadedInvoiceId: string | null = null;
-    let loadedFileId: string | null = null;
-    let run = 0;
+    let attempt = $state(0);
+    const fileName = $derived(file?.name || invoice?.file_name || "invoice.pdf");
 
-    /**
-     * Load the original file the first time the viewer becomes active and
-     * whenever a different received invoice (or replacement file) is shown.
-     */
     $effect(() => {
-        if (!active || !invoice) return;
-        if (
-            loadedInvoiceId === invoice.id &&
-            loadedFileId === invoice.file_id &&
-            url !== null
-        ) {
-            return;
-        }
-        loadedInvoiceId = invoice.id;
-        loadedFileId = invoice.file_id;
-        void load(invoice);
-    });
-
-    async function load(target: ReceivedInvoice): Promise<void> {
-        const current = ++run;
+        void attempt;
+        if (!active || (!file && !invoice)) return;
+        let cancelled = false;
+        let objectUrl: string | null = null;
         loading = true;
         error = "";
-        try {
-            const blob = await getReceivedPdf(target);
-            if (current !== run) return;
-            replaceUrl(URL.createObjectURL(blob));
-        } catch (cause) {
-            if (current !== run) return;
-            error =
-                cause instanceof Error
-                    ? cause.message
-                    : "The PDF could not be loaded.";
-        } finally {
-            if (current === run) loading = false;
-        }
-    }
-
-    function retry(): void {
-        if (invoice) void load(invoice);
-    }
-
-    function replaceUrl(next: string | null): void {
-        const previous = url;
-        url = next;
-        if (previous && previous !== next) URL.revokeObjectURL(previous);
-    }
-
-    onDestroy(() => replaceUrl(null));
-
-    const fileName = $derived(invoice?.file_name || "invoice.pdf");
+        url = null;
+        const source = file ? Promise.resolve(file) : getReceivedPdf(invoice!);
+        source.then((blob) => {
+            if (cancelled) return;
+            objectUrl = URL.createObjectURL(blob);
+            url = objectUrl;
+        }).catch((cause) => {
+            if (!cancelled) error = cause instanceof Error ? cause.message : "The PDF could not be loaded.";
+        }).finally(() => {
+            if (!cancelled) loading = false;
+        });
+        return () => {
+            cancelled = true;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    });
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col">
@@ -128,13 +101,13 @@
             >
                 <IconAlert class="h-8 w-8 text-[var(--stor-negative)]" />
                 <p class="max-w-md text-sm text-[var(--stor-ink)]">{error}</p>
-                <Button size="sm" onclick={retry}>Retry</Button>
+                <Button size="sm" onclick={() => attempt++}>Retry</Button>
             </div>
         {:else if url}
             <iframe
                 class="h-full min-h-[16rem] w-full border-0 bg-white"
                 title="Received invoice PDF"
-                src={url}
+                src={url + "#toolbar=0&navpanes=0&view=FitH"}
             ></iframe>
         {/if}
     </div>

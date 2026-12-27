@@ -196,6 +196,15 @@
         {status}
     /></div>
 
+    <div class="max-md:hidden">
+        <InvoiceDetailLineItems
+            items={lineItems}
+            {subtotal}
+            {total}
+            vatByRate={vatByRate}
+        />
+    </div>
+
     <section class="grid gap-3 max-md:hidden sm:grid-cols-2" aria-label="Invoice parties">
         <InvoiceDetailCard
             label="Supplier"
@@ -208,15 +217,6 @@
             details={partyLines(customer)}
         />
     </section>
-
-    <div class="max-md:hidden">
-        <InvoiceDetailLineItems
-            items={lineItems}
-            {subtotal}
-            {total}
-            vatByRate={vatByRate}
-        />
-    </div>
 
     <!-- Phones fold the parties and dates; the supplier is you, so it comes last. -->
     <div class="md:hidden">

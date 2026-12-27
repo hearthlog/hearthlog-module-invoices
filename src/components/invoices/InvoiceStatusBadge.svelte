@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Badge } from "@hearthlog/sdk/ui";
+
 
     /**
      * Purely presentational: `status` arrives already resolved, including
@@ -31,9 +31,9 @@
     const variant = $derived.by(() => {
         switch (state) {
             case "overdue":
-                return "danger";
+                return "negative";
             case "paid":
-                return "success";
+                return "positive";
             case "sent":
             case "issued":
                 return "info";
@@ -41,9 +41,9 @@
             case "unpaid":
                 return "warning";
             default:
-                return "default";
+                return "muted-text";
         }
     });
 </script>
 
-<Badge {variant} class="stor-invoice-status whitespace-nowrap">{label}</Badge>
+<span class="stor-invoice-status" style:color={`var(--stor-${variant})`}>{label}</span>

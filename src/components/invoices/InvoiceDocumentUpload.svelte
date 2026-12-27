@@ -11,6 +11,7 @@
 </script>
 
 <script lang="ts">
+    import { onDestroy } from 'svelte';
     import IconFilePdf from '~icons/mdi/file-pdf-box';
     import IconFileUpload from '~icons/mdi/file-upload-outline';
     import { Button, Notice } from '@hearthlog/sdk/ui';
@@ -58,6 +59,12 @@
     let isdocFileBusy = $state(false);
     let isdocFileError = $state('');
 
+    onDestroy(() => { run += 1; });
+
+    export function isReading(): boolean {
+        return status === 'reading' || isdocFileBusy || aiBusy;
+    }
+
     export function reset(): void {
         run += 1;
         file = null;
@@ -103,18 +110,22 @@
         file = selected;
         fileError = '';
         clearExtraction();
-        onFileSelected(selected);
+        onFileSelected(null);
         if (!selected) return;
+        const current = ++run;
+        status = 'reading';
         try {
             await validatePdf(selected);
         } catch (error) {
+            if (current !== run) return;
+            status = 'idle';
             fileError = error instanceof Error ? error.message : 'Choose a valid PDF file.';
             file = null;
             onFileSelected(null);
             return;
         }
-        const current = ++run;
-        status = 'reading';
+        if (current !== run) return;
+        onFileSelected(selected);
         try {
             const outcome = await readIsdocFromPdf(selected);
             if (current !== run) return;
@@ -139,7 +150,9 @@
         isdocFileError = '';
         isdocFileBusy = true;
         try {
+            const current = run;
             const outcome = await readIsdocFile(selected);
+            if (current !== run) return;
             if (outcome.kind === 'invalid') {
                 isdocFileError = outcome.message;
                 return;
@@ -165,7 +178,9 @@
         aiFound = false;
         aiNotice = '';
         try {
+            const current = run;
             const outcome = await readInvoiceWithAi(file);
+            if (current !== run) return;
             if (outcome.kind === 'found') {
                 apply(
                     {

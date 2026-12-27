@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { attention } from "@hearthlog/sdk/runtime";
     import type { InvoiceListRow, InvoiceSelection } from '../../invoices/list-contracts.js';
     import { invoiceStorageLabel } from '../../invoices/invoice-file-store.js';
     import InvoiceBatchTable from './InvoiceBatchTable.svelte';
@@ -63,7 +62,6 @@
 <InvoiceBatchTable
     bind:this={batchTable}
     direction="issued"
-    overdueCount={attention.badge('invoices.issued')?.count ?? 0}
     {today}
     {revision}
     {loading}
@@ -75,8 +73,8 @@
         { value: 'outstanding', label: 'Outstanding' },
         { value: 'draft', label: 'Draft' },
         { value: 'sent', label: 'Sent' },
-        { value: 'paid', label: 'Paid' },
         { value: 'overdue', label: 'Overdue' },
+        { value: 'paid', label: 'Paid' },
     ]}
     emptyTitle="No invoices yet"
     emptyDescription="Create your first invoice to start tracking billing and payment status."
