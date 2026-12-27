@@ -33,10 +33,10 @@ export function dueRelative(due: string, today: string, status: string): { text:
     return { text: `${-days} day${days === -1 ? "" : "s"} late`, late: true };
 }
 
-export function formatInvoiceAmount(amount: number): string {
+export function formatInvoiceAmount(amount: number, currency = "CZK"): string {
     return new Intl.NumberFormat("cs-CZ", {
         style: "currency",
-        currency: "CZK",
+        currency: /^[a-z]{3}$/i.test(currency) ? currency : "CZK",
     }).format(amount);
 }
 

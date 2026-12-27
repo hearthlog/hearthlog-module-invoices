@@ -1,16 +1,11 @@
 <script lang="ts">
     import { appClock } from "@hearthlog/sdk/runtime";
     import { differenceInCalendarDays, parseISO } from "date-fns";
-    import IconCheck from "~icons/mdi/check";
     import { formatInvoiceAmount, formatInvoiceDate } from "../../invoices/format.js";
 
-    /**
-     * The payable amount and where the invoice stands: issued, tax point, due,
-     * paid. Every step comes from a date the invoice already stores; "paid" is
-     * a status, so it carries no date.
-     */
     let {
         total,
+        currency = "CZK",
         vatTotal,
         issueDate,
         dueDate,
@@ -18,6 +13,7 @@
         status,
     }: {
         total: number;
+        currency?: string;
         vatTotal: number;
         issueDate: string;
         dueDate: string;
@@ -31,50 +27,25 @@
         return date && !Number.isNaN(date.getTime()) ? differenceInCalendarDays(date, appClock.now()) : null;
     };
 
-    const steps = $derived.by(() => {
-        const paid = status === "paid";
-        const dueDays = daysFromNow(dueDate);
-        const taxDays = daysFromNow(taxPointDate);
-        const list: Array<{ label: string; note: string; state: "done" | "next" | "todo"; late?: boolean }> = [
-            { label: "Issued", note: formatInvoiceDate(issueDate), state: "done" },
-        ];
-        if (taxPointDate) {
-            list.push({ label: "Tax point", note: formatInvoiceDate(taxPointDate), state: taxDays !== null && taxDays > 0 ? "todo" : "done" });
-        }
-        const late = !paid && dueDays !== null && dueDays < 0;
-        const when = dueDays === null ? "" : dueDays === 0 ? " · today" : dueDays > 0 ? ` · in ${dueDays} ${dueDays === 1 ? "day" : "days"}` : ` · ${-dueDays} ${dueDays === -1 ? "day" : "days"} late`;
-        list.push({ label: "Due", note: `${formatInvoiceDate(dueDate)}${paid ? "" : when}`, state: paid ? "done" : "next", late });
-        list.push({ label: "Paid", note: paid ? "Settled" : "Not yet", state: paid ? "done" : "todo" });
-        return list;
-    });
-    const doneCount = $derived(steps.filter((step) => step.state === "done").length);
-    const fillPercent = $derived(steps.length > 1 ? (Math.max(doneCount - 1, 0) / (steps.length - 1)) * 100 : 0);
+    const days = $derived(daysFromNow(dueDate));
+    const relative = $derived(days === null || status === 'paid' || status === 'review' ? '' :
+        days === 0 ? 'today' : days < 0 ? `${-days} day${days === -1 ? '' : 's'} late` : `in ${days} day${days === 1 ? '' : 's'}`);
 </script>
 
-<section class="flex flex-col gap-6" aria-label="Invoice summary">
-    <div class="flex flex-col gap-1">
-        <span class="stor-overline">Payable</span>
-        <span class="text-[44px] font-semibold leading-[48px] tracking-[-0.03em] tabular-nums text-[var(--stor-ink)]">{formatInvoiceAmount(total)}</span>
-        <span class="text-sm text-[var(--stor-muted-text)]">{formatInvoiceAmount(total - vatTotal)} before VAT · {formatInvoiceAmount(vatTotal)} VAT</span>
+<section aria-label="Invoice summary" class="space-y-4">
+    <div class="rounded-2xl bg-[var(--stor-surface-muted)] p-4 tabular-nums">
+        <p class="text-[32px] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]">{formatInvoiceAmount(total, currency)}</p>
+        <p class="mt-1 text-xs text-[var(--stor-muted-text)]">{formatInvoiceAmount(total - vatTotal, currency)} before VAT · {formatInvoiceAmount(vatTotal, currency)} VAT</p>
+        {#if dueDate}
+            <p class="mt-2 text-sm {status === 'overdue' ? 'text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">
+                Due {formatInvoiceDate(dueDate)}{relative ? ' · ' + relative : ''}
+            </p>
+        {/if}
     </div>
-
-    <ol class="relative grid pt-1" style:grid-template-columns={`repeat(${steps.length}, minmax(0, 1fr))`} aria-label="Where this invoice stands">
-        <span class="absolute left-3 top-[19px] h-0.5 rounded bg-[var(--stor-surface-well,var(--stor-surface-muted))]" style:right={`calc(${100 / steps.length}% - 0.75rem)`} aria-hidden="true"></span>
-        <span class="absolute left-3 top-[19px] h-0.5 rounded bg-[var(--stor-accent-strong)]" style:width={`calc((100% - ${100 / steps.length}%) * ${fillPercent / 100})`} aria-hidden="true"></span>
-        {#each steps as step (step.label)}
-            <li class="relative flex flex-col gap-0.5 pr-2" aria-current={step.state === "next" ? "step" : undefined}>
-                <span
-                    class="mb-2 grid h-6 w-6 place-items-center rounded-full {step.state === 'done'
-                        ? 'bg-[var(--stor-accent-strong)] text-white'
-                        : step.state === 'next'
-                          ? 'bg-[var(--stor-surface)] shadow-[inset_0_0_0_2px_var(--stor-accent-strong)]'
-                          : 'bg-[var(--stor-surface)] shadow-[inset_0_0_0_2px_var(--stor-border-strong)]'}"
-                >
-                    {#if step.state === "done"}<IconCheck class="h-3.5 w-3.5" />{/if}
-                </span>
-                <span class="text-[13px] font-semibold text-[var(--stor-ink)]">{step.label}</span>
-                <span class="text-xs leading-4 {step.late ? 'font-semibold text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">{step.note}</span>
-            </li>
-        {/each}
-    </ol>
+    <dl class="space-y-2 text-sm tabular-nums">
+        <div class="flex justify-between"><dt class="text-[var(--stor-muted-text)]">Issued</dt><dd>{formatInvoiceDate(issueDate)}</dd></div>
+        {#if taxPointDate}
+            <div class="flex justify-between"><dt class="text-[var(--stor-muted-text)]">Tax point</dt><dd>{formatInvoiceDate(taxPointDate)}</dd></div>
+        {/if}
+    </dl>
 </section>

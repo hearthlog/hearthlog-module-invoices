@@ -43,7 +43,9 @@
         type NumberRange,
     } from '../../invoices/list-contracts.js';
     import { invoiceRouteFromUrl, invoiceRouteState, syncInvoiceListRoute } from '../../invoices/url.js';
-    import { dueRelative, formatInvoiceDate, partyInitials } from '../../invoices/format.js';
+    import { dueRelative, partyInitials } from '../../invoices/format.js';
+
+    import { ledgerDate, ledgerSummary, ledgerTone } from '../../invoices/ledger.js';
 
     let {
         direction,
@@ -64,7 +66,6 @@
         onDelete,
         onCreate,
         onImport,
-        overdueCount = 0,
         createLabel = 'Create invoice',
         deleteLabel = 'Delete',
         showExpenseType = false,
@@ -88,7 +89,6 @@
         onDelete: (selection: InvoiceSelection) => void;
         onCreate?: () => void;
         onImport?: () => void;
-        overdueCount?: number;
         createLabel?: string;
         deleteLabel?: string;
         showExpenseType?: boolean;
@@ -273,8 +273,8 @@
 
     /** Under the Issued sort the page reads by month; any other sort stays one flat run. */
     const rowGroups = $derived.by(() => {
-        if (currentSort.id !== 'issued') return [{ key: 'all', title: '', sum: '', rows: visibleRows }];
-        const groups: Array<{ key: string; title: string; sum: string; rows: InvoiceListRow[] }> = [];
+        if (currentSort.id !== 'issued') return [{ key: 'all', title: '', rows: visibleRows }];
+        const groups: Array<{ key: string; title: string; rows: InvoiceListRow[] }> = [];
         for (const row of visibleRows) {
             const key = row.issued.slice(0, 7) || 'none';
             let group = groups[groups.length - 1];
@@ -283,22 +283,11 @@
                 group = {
                     key,
                     title: date ? date.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) : 'No issue date',
-                    sum: '',
                     rows: [],
                 };
                 groups.push(group);
             }
             group.rows.push(row);
-        }
-        if (pageCount === 1) {
-            for (const group of groups) {
-                const currencies = new Set(group.rows.map((row) => row.currency));
-                if (currencies.size !== 1 || group.rows.some((row) => row.afterVat === null)) continue;
-                group.sum = money(
-                    group.rows.reduce((total, row) => total + (row.afterVat ?? 0), 0),
-                    group.rows[0]!.currency,
-                );
-            }
         }
         return groups;
     });
@@ -418,7 +407,7 @@
     function money(value: number | null, currency: string): string {
         if (value === null) return '—';
         try {
-            return new Intl.NumberFormat('cs-CZ', { style: 'currency', currency }).format(value);
+            return new Intl.NumberFormat('cs-CZ', { style: 'currency', currency, minimumFractionDigits: Number.isInteger(value) ? 0 : 2 }).format(value);
         } catch {
             return `${new Intl.NumberFormat('cs-CZ').format(value)} ${currency}`;
         }
@@ -566,25 +555,13 @@
         <SegmentedControl
             label="Filter by status"
             size="sm"
-            options={statusSegments}
+            options={statusSegments.filter(({ value }) => !['draft', 'sent'].includes(value) || value === statusFilter)}
             value={statusFilter}
             onChange={(value) => setStatus(value)}
         />
     </div>
 
     <div class="ml-auto flex shrink-0 items-center gap-1.5">
-        {#if overdueCount > 0 && statusFilter !== 'overdue'}
-            <button
-                type="button"
-                class="hidden h-8 items-center gap-1.5 rounded-full bg-[var(--stor-negative-soft)] px-2.5 text-xs font-semibold text-[var(--stor-negative)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] xl:inline-flex"
-                data-testid="overdue-banner"
-                onclick={() => setStatus('overdue')}
-            >
-                <span class="h-1.5 w-1.5 rounded-full bg-[var(--stor-negative)]" aria-hidden="true"></span>
-                {overdueCount} overdue
-            </button>
-        {/if}
-
         {@render toolbar?.()}
 
         <Button
@@ -739,8 +716,9 @@
 
 <!-- Single container-responsive month-grouped invoice list -->
 <div
-    class="stor-inv-scroll {selectionCount ? 'pb-28' : 'pb-20 lg:pb-6'}"
+    class="stor-inv-scroll stor-ledger {selectionCount ? 'pb-28' : 'pb-20 lg:pb-6'}"
     data-invoice-list
+    data-has-type={showExpenseType}
     data-selecting={selectingNow ? 'true' : 'false'}
     use:longPress={{
         selector: '[data-invoice-row]',
@@ -779,138 +757,100 @@
             </EmptyState>
         </div>
     {:else}
-        <!-- Quiet desktop column sort header -->
-        <div class="hidden items-center gap-3 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--stor-muted-text)] shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_65%,transparent)] md:flex">
-            <input
-                type="checkbox"
-                aria-label="Select all invoices on this page"
-                checked={pageFullySelected}
-                indeterminate={pageSelected.length > 0 && !pageFullySelected}
-                onchange={togglePage}
-            />
-            <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('party')}>
-                {partyLabel}
-                {#if currentSort.id === 'party'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
-            </button>
-            <span class="text-[var(--stor-border-strong)]" aria-hidden="true">/</span>
-            <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('invoiceNumber')}>
-                Invoice
-                {#if currentSort.id === 'invoiceNumber'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
-            </button>
-            <div class="ml-auto flex items-center gap-4">
-                <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('issued')}>
-                    Issued
-                    {#if currentSort.id === 'issued'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
-                </button>
-                <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('due')}>
-                    Due
-                    {#if currentSort.id === 'due'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
-                </button>
-                <button type="button" class="inline-flex items-center gap-1 hover:text-[var(--stor-ink)]" onclick={() => toggleSort('afterVat')}>
-                    Payable
-                    {#if currentSort.id === 'afterVat'}{#if currentSort.desc}<IconArrowDown class="h-3.5 w-3.5" />{:else}<IconArrowUp class="h-3.5 w-3.5" />{/if}{/if}
-                </button>
-            </div>
-        </div>
-
-        <div role="list" aria-label={tableLabel}>
-            {#each rowGroups as group (group.key)}
-                {#if group.title}
-                    <div class="stor-inv-month">
-                        <h2 class="stor-title-2 m-0 text-[var(--stor-ink)]">{group.title}</h2>
-                        <span class="text-xs tabular-nums text-[var(--stor-muted-text)]">
-                            {#if group.sum}<strong class="font-semibold text-[var(--stor-ink)]">{group.sum}</strong> · {/if}
-                            {group.rows.length} {group.rows.length === 1 ? 'invoice' : 'invoices'}
-                        </span>
-                    </div>
+        {#snippet sortLabel(id: string, label: string, column = '')}
+            <button type="button" class={column} onclick={() => toggleSort(id)}
+                aria-label={currentSort.id === id ? `${label}, sorted ${currentSort.desc ? 'descending' : 'ascending'}` : label}>
+                {label}
+                {#if currentSort.id === id}
+                    {#if currentSort.desc}<IconArrowDown />{:else}<IconArrowUp />{/if}
                 {/if}
+            </button>
+        {/snippet}
 
+        {#each rowGroups as group (group.key)}
+            {@const totals = ledgerSummary(group.rows, pageCount === 1)}
+            {#if group.title}
+                <div class="stor-inv-month">
+                    <h2 class="stor-title-2">{group.title}</h2>
+                    <span class="stor-inv-count">{group.rows.length}</span>
+                    {#if totals}
+                        <div class="stor-inv-progress">
+                            {#if totals.share !== null && statusFilter === 'all'}
+                                <span>{money(totals.paid, totals.currency)} paid</span>
+                                <meter aria-label="Share paid" value={totals.share} max="1"></meter>
+                            {/if}
+                            <strong>{money(totals.total, totals.currency)}</strong>
+                            {#if totals.excludesDrafts}<small>excl. drafts</small>{/if}
+                        </div>
+                    {/if}
+                </div>
+            {/if}
+
+            <div class="stor-inv-labels">
+                <label class="stor-inv-select">
+                    <input type="checkbox" aria-label="Select all invoices on this page"
+                        checked={pageFullySelected} indeterminate={pageSelected.length > 0 && !pageFullySelected}
+                        onchange={togglePage} />
+                </label>
+                <div class="flex items-center gap-2">
+                    {@render sortLabel('party', partyLabel)}
+                    {@render sortLabel('invoiceNumber', 'Invoice', 'stor-inv-number')}
+                </div>
+                {@render sortLabel('issued', 'Issued', 'stor-inv-issued')}
+                {@render sortLabel('due', 'Due', 'stor-inv-due')}
+                {@render sortLabel('status', 'Status', 'stor-inv-state')}
+                {#if showExpenseType}<span class="stor-inv-type">Expense type</span>{/if}
+                {@render sortLabel('beforeVat', 'Before VAT', 'stor-inv-net')}
+                {@render sortLabel('afterVat', 'Total', 'stor-inv-total')}
+            </div>
+
+            <div role="list" aria-label={group.title || tableLabel}>
                 {#each group.rows as row (row.id)}
                     {@const selected = isRowSelected(row.id)}
                     {@const active = activeId === row.id}
-                    {@const rel = dueRelative(row.due, today, row.status)}
-                    <div
-                        role="listitem"
-                        class="stor-inv-row group"
-                        data-invoice-row={row.id}
-                        data-selected={selected ? 'true' : undefined}
-                        data-active={active ? 'true' : undefined}
-                        data-has-type={showExpenseType ? 'true' : undefined}
-                    >
-                        <input
-                            type="checkbox"
-                            class="stor-inv-row-check"
-                            data-row-check
-                            aria-label={`Select invoice ${row.invoiceNumber}`}
-                            checked={selected}
-                            onchange={() => toggleRow(row.id)}
-                        />
-
-                        <button
-                            type="button"
-                            data-invoice-open={row.id}
+                    {@const rel = row.status === 'review' || row.status === 'draft' ? null : dueRelative(row.due, today, row.status)}
+                    {@const when = row.paidAt && row.status === 'paid' ? 'Paid ' + ledgerDate(row.paidAt, group.key) : rel?.text}
+                    <div role="listitem" class="stor-inv-row" data-invoice-row={row.id}
+                        data-selected={selected} data-active={active}>
+                        <span class="stor-inv-select">
+                            <span class="stor-monogram" style:--party={ledgerTone(row.party)} aria-hidden="true">
+                                {partyInitials(row.party || row.invoiceNumber) || '·'}
+                            </span>
+                            <input type="checkbox" data-row-check aria-label={`Select invoice ${row.invoiceNumber}`}
+                                checked={selected} onchange={() => toggleRow(row.id)} />
+                        </span>
+                        <button type="button" class="stor-inv-open" data-invoice-open={row.id}
                             aria-current={active ? 'true' : undefined}
-                            aria-label={`${tableLabel === 'Invoices' ? 'View invoice' : 'View received invoice'} ${row.invoiceNumber}`}
-                            onclick={() => onSelect(row)}
-                            class="flex min-w-0 items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--stor-focus)] rounded-lg"
-                        >
-                            <span class="stor-monogram" aria-hidden="true">{partyInitials(row.party || row.invoiceNumber) || '·'}</span>
-                            <span class="flex min-w-0 flex-1 flex-col">
-                                <span class="truncate text-sm font-medium text-[var(--stor-ink)]">
-                                    {row.party || row.invoiceNumber}
+                            aria-label={`View ${direction === 'received' ? 'received ' : ''}invoice ${row.invoiceNumber}, ${row.party}, ${row.status}, ${money(row.afterVat, row.currency)}`}
+                            onclick={() => onSelect(row)}>
+                            <span class="min-w-0">
+                                <span class="block truncate text-sm font-medium">{row.party || row.invoiceNumber}</span>
+                                <span class="stor-inv-meta">
+                                    {row.party ? row.invoiceNumber : 'No ' + partyLabel.toLocaleLowerCase()}
+                                    <span class="stor-inv-inline" class:late={rel?.late}> · {when || ledgerDate(row.due || row.issued, group.key)}</span>
                                 </span>
-                                <span class="flex flex-wrap items-center gap-x-2 text-xs text-[var(--stor-muted-text)]">
-                                    {#if row.party}
-                                        <span class="tabular-nums">{row.invoiceNumber}</span>
-                                    {:else}
-                                        <span>No {partyLabel.toLocaleLowerCase()}</span>
-                                    {/if}
-                                    {#if row.storageStatus !== null && storageLabel && row.storageStatus !== 'uploaded'}
-                                        <span class="text-[var(--stor-warning)]">· {storageLabel(row.storageStatus)}</span>
-                                    {/if}
-                                    <span class="sm:hidden">· Due {formatInvoiceDate(row.due)}</span>
-                                </span>
+                                {#if row.storageStatus !== null && storageLabel && row.storageStatus !== 'uploaded'}
+                                    <span class="block text-xs text-[var(--stor-warning)]">{storageLabel(row.storageStatus)}</span>
+                                {/if}
+                            </span>
+                            <span class="stor-inv-issued">{ledgerDate(row.issued, group.key)}</span>
+                            <span class="stor-inv-due">
+                                {ledgerDate(row.due, group.key)}
+                                {#if when}<span class="stor-inv-meta" class:late={rel?.late} class:today={row.due === today && !!rel}>{when}</span>{/if}
+                            </span>
+                            <span class="stor-inv-state">{@render statusBadge(row)}</span>
+                            {#if showExpenseType}<span class="stor-inv-type truncate">{expenseTypeLabel(row.expenseType) || '—'}</span>{/if}
+                            <span class="stor-inv-net">{money(row.beforeVat, row.currency)}</span>
+                            <span class="stor-inv-total">
+                                <strong>{money(row.afterVat, row.currency)}</strong>
+                                <span class="stor-inv-under">{@render statusBadge(row)}</span>
                             </span>
                         </button>
-
-                        <div class="stor-inv-col-dates text-xs tabular-nums">
-                            <span class="block text-[var(--stor-ink)]">{formatInvoiceDate(row.due)}</span>
-                            {#if row.status === 'paid' && row.paidAt}
-                                <span class="block font-medium text-[var(--stor-positive)]">Paid {formatInvoiceDate(row.paidAt).slice(0, -5)}</span>
-                            {:else if rel}
-                                <span class="block {rel.late ? 'font-semibold text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">{rel.text}</span>
-                            {:else}
-                                <span class="block text-[var(--stor-muted-text)]">Issued {formatInvoiceDate(row.issued)}</span>
-                            {/if}
-                        </div>
-
-                        <div class="stor-inv-col-net text-right text-xs tabular-nums text-[var(--stor-muted-text)]">
-                            <span class="block">{money(row.beforeVat, row.currency)}</span>
-                            <span class="block text-[11px]">before VAT</span>
-                        </div>
-
-                        <div class="text-right tabular-nums">
-                            <span class="block whitespace-nowrap text-sm font-semibold text-[var(--stor-ink)]">
-                                {money(row.afterVat, row.currency)}
-                            </span>
-                            <span class="mt-0.5 block sm:hidden">{@render statusBadge(row)}</span>
-                        </div>
-
-                        {#if showExpenseType}
-                            <div class="stor-inv-col-type truncate text-xs text-[var(--stor-muted-text)]">
-                                {expenseTypeLabel(row.expenseType) || '—'}
-                            </div>
-                        {/if}
-
-                        <div class="stor-inv-col-status">{@render statusBadge(row)}</div>
-
-                        <div class="flex justify-end opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-                            {@render actions(row)}
-                        </div>
+                        <div class="stor-inv-actions">{@render actions(row)}</div>
                     </div>
                 {/each}
-            {/each}
-        </div>
+            </div>
+        {/each}
 
         {#if pageCount > 1}
             <nav class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm" aria-label="Invoice pages">

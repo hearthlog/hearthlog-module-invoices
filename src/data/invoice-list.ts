@@ -29,6 +29,8 @@ export interface InvoiceSelectionRequest {
     direction: 'issued' | 'received';
     today: string;
     scope: InvoiceSelectionScope;
+    /** Document review follows the ledger's current order, including across pages. */
+    sort?: InvoiceListRequest['sort'];
 }
 
 export interface InvoiceSelectionTotals {
@@ -523,7 +525,8 @@ export async function queryInvoiceSelectionIds(
     request: InvoiceSelectionRequest,
 ): Promise<string[]> {
     const result = await session.execute(sql<{ id: string }>`${baseRows(session, request.direction, request.today)}
-        SELECT id FROM invoice_rows WHERE ${selectionPredicate(request.scope)} ORDER BY id
+        SELECT id FROM invoice_rows WHERE ${selectionPredicate(request.scope)}
+        ${request.sort ? orderClause(request.sort) : sql`ORDER BY id`}
     `);
     return result.rows.map((row) => String(row.id));
 }

@@ -17,12 +17,11 @@
         SyncStateBadge,
     } from '@hearthlog/sdk/ui';
     import IconCheck from '~icons/mdi/check';
-    import IconClose from '~icons/mdi/close';
     import IconFile from '~icons/mdi/file-document-outline';
     import InvoiceBatchTable from './InvoiceBatchTable.svelte';
     import InvoiceActionsMenu from './InvoiceActionsMenu.svelte';
     import InvoiceDocumentUpload, { type ExtractedDocumentPayload } from './InvoiceDocumentUpload.svelte';
-    import type { InvoiceListRow, InvoiceSelection } from '../../invoices/list-contracts.js';
+    import { emptyInvoiceFilters, type InvoiceListRow, type InvoiceSelection } from '../../invoices/list-contracts.js';
     import type { ExtendedAppEvent } from '@hearthlog/sdk/data';
     import ReceivedInvoicePdfViewer from './ReceivedInvoicePdfViewer.svelte';
     import { isAiCapabilityEnabled } from '@hearthlog/sdk/runtime';
@@ -88,7 +87,6 @@
         uploadRequested?: number;
     } = $props();
 
-    const wide = new MediaQuery('min-width: 1160px');
 
     let batchTable = $state<ReturnType<typeof InvoiceBatchTable>>();
     let uploadWidget = $state<ReturnType<typeof InvoiceDocumentUpload>>();
@@ -102,7 +100,19 @@
     let dueDate = $state('');
     let description = $state('');
     let expenseType = $state('');
-    let detailsOpen = $state(false);
+    const phone = new MediaQuery('max-width: 767px');
+    let preview = $state(false);
+    let variableSymbol = $state('');
+    let symbolTouched = $state(false);
+    let queue = $state<string[]>([]);
+    let reviewRun = 0;
+    let advancing = $state(false);
+    const reviewing = $derived(editing?.status === 'review');
+    const hasPdf = $derived(!!file || !!editing?.file_id);
+    const currency = $derived(extraction?.result.invoice.currency || editing?.currency || 'CZK');
+    const vat = $derived(extraction ? parseDecimalString(extraction.result.invoice.vatTotal) : editing?.vat_total);
+    const enteredAmount = $derived(parseAmount(amount));
+    const showPreview = $derived(hasPdf && (!phone.current || preview));
     let allTypes = $state(false);
     let notesOpen = $state(false);
     let expenseTouched = $state(false);
@@ -126,7 +136,8 @@
     } | null>(null);
 
     export function applyStatus(status: string): void {
-        batchTable?.applyStatus(status);
+        if (status === 'review' && commandActionsAvailable()) void startReview();
+        else batchTable?.applyStatus(status);
     }
 
     export function openTypeSheet(): void {
@@ -187,9 +198,10 @@
     });
 
     function selectInvoice(
-        row: InvoiceListRow,
+        row: Pick<InvoiceListRow, 'id'>,
         options: { view?: 'details' | 'pdf'; history?: 'push' | 'replace' } = {},
     ): void {
+        reviewRun += 1;
         const history = options.history ?? (selectedId === null ? 'push' : 'replace');
         navigateInvoices({ invoice: row.id, view: options.view ?? 'details' }, history);
     }
@@ -211,7 +223,10 @@
     });
 
     $effect(() => {
-        if (!isActive) drawerOpen = false;
+        if (!isActive) {
+            reviewRun += 1;
+            drawerOpen = false;
+        }
     });
     $effect(() => {
         if (!drawerOpen) expenseRun += 1;
@@ -244,11 +259,62 @@
         if (expenseType && !chips.some((chip) => chip.value === expenseType)) chips.unshift({ value: expenseType, label: expenseTypeLabel(expenseType) });
         return chips;
     });
-    const shortDate = (value: string) => value ? format(parseISO(value), 'd MMM') : '—';
-    const detailsSummary = $derived(`No. ${invoiceNumber || '—'} · issued ${shortDate(issueDate)} · due ${shortDate(dueDate)}`);
-    $effect(() => {
-        if (!drawerOpen) { detailsOpen = false; allTypes = false; notesOpen = false; }
-    });
+    function closeEditor() {
+        reviewRun += 1;
+        drawerOpen = false;
+        queue = [];
+        preview = false;
+    }
+
+    async function startReview(id?: string) {
+        const run = ++reviewRun;
+        const { filters, sort } = invoiceRouteState();
+        try {
+            // A header action starts the entire backlog. A row respects the current search.
+            const ids = await queryDatabase((repositories) => repositories.invoices.querySelectionIds({
+                direction: 'received', today, sort,
+                scope: { ids: null, excludedIds: [], filters: { ...(id ? filters : emptyInvoiceFilters()), status: 'review' } },
+            }));
+            if (run !== reviewRun || !isActive) return;
+            const start = id ? ids.indexOf(id) : 0;
+            if (start < 0 || !ids.length) {
+                if (id) selectInvoice({ id });
+                return;
+            }
+            queue = [...ids.slice(start), ...ids.slice(0, start)];
+            await advanceReview();
+        } catch {
+            notify.error('Could not load invoices for review.');
+        }
+    }
+
+    async function advanceReview() {
+        const run = ++reviewRun;
+        advancing = true;
+        preview = false;
+        try {
+            while (queue.length) {
+                const [id, ...rest] = queue;
+                const invoice = await queryDatabase((repositories) => repositories.invoices.getReceivedInvoice(id!));
+                if (run !== reviewRun || !isActive || !commandActionsAvailable()) return;
+                queue = rest;
+                if (invoice?.status !== 'review') continue;
+                openEdit(invoice, true);
+                return;
+            }
+            closeEditor();
+        } catch {
+            closeEditor();
+            notify.error('Could not load the next invoice.');
+        } finally {
+            advancing = false;
+        }
+    }
+
+    function openRow(row: InvoiceListRow) {
+        if (row.status === 'review' && commandActionsAvailable()) void startReview(row.id);
+        else selectInvoice(row);
+    }
 
     function resetExpenseSuggestion(): void {
         expenseRun += 1;
@@ -329,6 +395,7 @@
         amount = merged.values.amount;
         issueDate = merged.values.issueDate;
         dueDate = merged.values.dueDate;
+        if (!symbolTouched && payload.result.invoice.variableSymbol) variableSymbol = payload.result.invoice.variableSymbol;
         lastApplied = incoming;
         extraction = { result: payload.result, xml: payload.xml ?? extraction?.xml ?? null };
         extractionNotice = merged.preserved.length
@@ -338,6 +405,10 @@
     }
 
     function openCreate() {
+        closeEditor();
+        variableSymbol = '';
+        symbolTouched = false;
+        allTypes = notesOpen = false;
         editing = null;
         file = null;
         supplierName = '';
@@ -356,8 +427,12 @@
         drawerOpen = true;
     }
 
-    function openEdit(invoice: ReceivedInvoice) {
+    function openEdit(invoice: ReceivedInvoice, inQueue = false) {
         if (!commandActionsAvailable()) return;
+        if (!inQueue) closeEditor();
+        variableSymbol = invoice.variable_symbol ?? '';
+        symbolTouched = false;
+        allTypes = notesOpen = false;
         editing = invoice;
         file = null;
         supplierName = invoice.supplier_name;
@@ -395,7 +470,18 @@
     }
 
     async function save() {
-        if (saving) return;
+        if (saving || advancing || uploadWidget?.isReading()) return;
+        saving = true;
+        try {
+            await saveDocument();
+        } catch (error) {
+            formError = error instanceof Error ? error.message : 'The invoice could not be saved.';
+        } finally {
+            saving = false;
+        }
+    }
+
+    async function saveDocument() {
         formError = '';
         if (!editing && !file) { formError = 'Choose a PDF to continue.'; return; }
         if (file) {
@@ -416,7 +502,7 @@
         });
         const matches = await findReceivedDuplicates(matchedSupplier);
         if (matches.length && !(await promptDuplicate(matches))) return;
-        saving = true;
+        if (!drawerOpen || !commandActionsAvailable()) return;
         const id = editing?.id ?? crypto.randomUUID();
         const fileId = file ? crypto.randomUUID() : editing!.file_id;
         const extracted = extraction?.result.invoice ?? null;
@@ -456,7 +542,7 @@
                 issueDate, dueDate, description: description.trim(), status,
                 paidAt: status === 'paid' ? editing?.paid_at ?? '' : '',
                 bankAccount: extracted?.bankAccount || editing?.bank_account || '',
-                variableSymbol: extracted?.variableSymbol || editing?.variable_symbol || '',
+                variableSymbol: variableSymbol.trim(),
                 fileId, fileName: file?.name ?? editing?.file_name ?? '',
                 sizeBytes: file?.size ?? editing?.size_bytes ?? 0,
                 storageStatus: file ? 'queued' : editing?.storage_status ?? 'queued',
@@ -472,19 +558,17 @@
                 timestamp: Date.now(),
                 payload: { id, ...fields },
             });
-            await refreshPageData('app:invoices');
-            drawerOpen = false;
-            editing = null;
-            file = null;
-            extraction = null;
-            notify.success(status === 'review' ? 'Invoice saved for review' : 'Received invoice saved');
-            void runReceivedFileUploads();
         } catch (error) {
             for (const scope of queuedScopes) await discardQueuedReceivedFile(scope);
-            formError = error instanceof Error ? error.message : 'The invoice could not be saved.';
-        } finally {
-            saving = false;
+            throw error;
         }
+        // The command has committed. A subsequent refresh must never discard its files.
+        const next = reviewing && complete() && queue.length > 0;
+        notify.success(complete() ? 'Received invoice saved' : 'Invoice saved for review');
+        void runReceivedFileUploads();
+        if (next && drawerOpen) await advanceReview();
+        else closeEditor();
+        await refreshPageData('app:invoices');
     }
 
     async function updateStatus(id: string, status: 'paid' | 'unpaid') {
@@ -567,9 +651,9 @@
         }
     }
 
-    // Overdue & untyped counters read from SQLite.
+    // The expense type action uses the full untyped count.
     let untyped = $state(0);
-    let overdueCount = $state(0);
+
     let typeSheetOpen = $state(false);
 
     $effect(() => {
@@ -580,7 +664,6 @@
             .then((summary) => {
                 if (!current) return;
                 untyped = summary.untypedCount;
-                overdueCount = summary.overdueCount;
             })
             .catch(() => undefined);
         return () => { current = false; };
@@ -644,8 +727,7 @@
         return `${label} · due ${format(due, 'EEE d MMM')}, ${when}`;
     }
 
-    const showBeside = $derived(wide.current && selectedId !== null && !drawerOpen);
-    const showDrawer = $derived(!wide.current && selectedId !== null && !drawerOpen);
+    const showDrawer = $derived(selectedId !== null && !drawerOpen);
 </script>
 
 {#snippet statusBadge(row: InvoiceListRow)}
@@ -688,7 +770,7 @@
         <!-- Mobile hero & primary actions matching Issued -->
         <section class="md:hidden" aria-label="Received invoice total">
             <p class="text-[32px] font-semibold leading-tight tracking-tight tabular-nums text-[var(--stor-ink)]">
-                {formatInvoiceAmount(breakdown.total)}
+                {formatInvoiceAmount(breakdown.total, invoice.currency)}
             </p>
             <p class="mt-1 text-sm font-medium {status === 'overdue' ? 'text-[var(--stor-negative)]' : 'text-[var(--stor-muted-text)]'}">
                 {receivedStatusLine(invoice, status)}
@@ -715,6 +797,7 @@
         <div class="max-md:hidden">
             <InvoiceDetailSummary
                 total={breakdown.total}
+                currency={invoice.currency}
                 vatTotal={breakdown.vatTotal}
                 issueDate={invoice.issue_date}
                 dueDate={invoice.due_date}
@@ -747,6 +830,7 @@
             items={breakdown.lines.map((line) => ({ ...line, net: receivedLineNet(line) }))}
             subtotal={breakdown.subtotal}
             total={breakdown.total}
+                currency={invoice.currency}
             vatByRate={breakdown.groups.map((group): [number, number] => [group.rate, group.vat])}
         />
 
@@ -795,7 +879,7 @@
     </div>
 {/snippet}
 
-{#snippet inspectorBody(invoice: ReceivedInvoice)}
+{#snippet drawerBody(invoice: ReceivedInvoice)}
     <div class="mb-4">
         <SegmentedControl
             label="Received invoice view"
@@ -814,7 +898,7 @@
     {/if}
 {/snippet}
 
-{#snippet inspectorFooter(invoice: ReceivedInvoice)}
+{#snippet drawerFooter(invoice: ReceivedInvoice)}
     <CommandOnly>
         {#if invoice.status !== 'review'}
             <Button variant="secondary" size="sm" onclick={() => void updateStatus(invoice.id, invoice.status === 'paid' ? 'unpaid' : 'paid')}>
@@ -835,12 +919,11 @@
             <InvoiceBatchTable
                 bind:this={batchTable}
                 direction="received"
-                {overdueCount}
                 {today}
                 {revision}
                 {loading}
                 tableLabel="Received invoices"
-                activeId={selectedId}
+                activeId={drawerOpen ? editing?.id : selectedId}
                 partyLabel="Supplier"
                 statusOptions={[
                     { value: 'all', label: 'All statuses' },
@@ -854,7 +937,7 @@
                 {storageLabel}
                 {statusBadge}
                 actions={actionsMenu}
-                onSelect={(row) => selectInvoice(row)}
+                onSelect={openRow}
                 onMarkPaid={markReceivedPaid}
                 onDelete={(selection) => void removeSelection(selection)}
                 deleteLabel="Remove"
@@ -864,36 +947,6 @@
                 toolbar={typeInvoicesAction}
             />
         </div>
-
-        {#if showBeside}
-            <aside class="stor-inv-aside" aria-label="Selected received invoice">
-                <header class="flex items-start justify-between gap-3 px-5 py-4 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
-                    <div class="min-w-0">
-                        <h2 class="truncate text-base font-semibold text-[var(--stor-ink)]">
-                            {selectedInvoice ? (selectedInvoice.invoice_number || selectedInvoice.file_name || 'Received invoice') : 'Received invoice'}
-                        </h2>
-                        {#if selectedInvoice?.supplier_name}
-                            <p class="truncate text-xs text-[var(--stor-muted-text)]">{selectedInvoice.supplier_name}</p>
-                        {/if}
-                    </div>
-                    <Button variant="ghost" size="icon" aria-label="Close inspector" onclick={clearSelection}>
-                        <IconClose class="h-4 w-4" />
-                    </Button>
-                </header>
-                <div class="stor-inv-scroll px-5 py-4">
-                    {#if selectedInvoice}
-                        {@render inspectorBody(selectedInvoice)}
-                    {:else}
-                        <p class="text-sm text-[var(--stor-muted-text)]">Loading received invoice…</p>
-                    {/if}
-                </div>
-                {#if selectedInvoice}
-                    <footer class="flex flex-wrap items-center justify-end gap-2 px-5 py-3 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--stor-border)_70%,transparent)]">
-                        {@render inspectorFooter(selectedInvoice)}
-                    </footer>
-                {/if}
-            </aside>
-        {/if}
     </div>
 </PageSheet>
 
@@ -901,94 +954,137 @@
     show={showDrawer}
     title={selectedInvoice ? `Received invoice ${selectedInvoice.invoice_number || selectedInvoice.file_name}` : 'Received invoice'}
     description={selectedInvoice?.supplier_name || ''}
-    size="lg"
     onClose={clearSelection}
 >
     {#if selectedInvoice}
-        {@render inspectorBody(selectedInvoice)}
+        {@render drawerBody(selectedInvoice)}
     {:else}
         <p class="text-sm text-[var(--stor-muted-text)]">Loading received invoice…</p>
     {/if}
     {#snippet footer()}
         {#if selectedInvoice}
-            {@render inspectorFooter(selectedInvoice)}
+            {@render drawerFooter(selectedInvoice)}
         {/if}
     {/snippet}
 </Drawer>
 
-<CommandDrawer show={drawerOpen} title={editing ? 'Edit received invoice' : 'Upload received invoice'} size="lg" onClose={() => (drawerOpen = false)}>
-    <form id="received-invoice-form" class="space-y-4" onsubmit={(event) => { event.preventDefault(); void save(); }}>
-        <InvoiceDocumentUpload
-            bind:this={uploadWidget}
-            existingFileName={editing?.file_name ?? ''}
-            label="Choose or drop supplier PDF"
-            validatePdf={validateReceivedPdf}
-            disabled={saving}
-            onFileSelected={(picked) => { file = picked; extraction = null; extractionNotice = ''; }}
-            onExtracted={applyExtractedDocument}
-        />
-
-        {#if extractionNotice}
-            <p class="text-xs text-[var(--stor-muted-text)]" role="status">{extractionNotice}</p>
+<CommandDrawer
+    show={drawerOpen}
+    title={reviewing ? 'Review invoice' : editing ? 'Edit received invoice' : 'Upload received invoice'}
+    description={reviewing && queue.length ? `${queue.length + 1} remaining` : ''}
+    size="lg"
+    onClose={() => { if (!saving) closeEditor(); }}
+>
+    {#key editing?.id}
+    <div class:stor-inv-review={hasPdf}>
+        {#if showPreview}
+            <div class="stor-inv-proof">
+                <ReceivedInvoicePdfViewer invoice={editing} {file} />
+            </div>
         {/if}
+        <form id="received-invoice-form" class="stor-inv-fields" hidden={phone.current && showPreview}
+            onsubmit={(event) => { event.preventDefault(); void save(); }}>
+            <div class:stor-inv-replace={!!editing && !file}>
+                <InvoiceDocumentUpload
+                    bind:this={uploadWidget}
+                    existingFileName={editing?.file_name ?? ''}
+                    label="Choose or drop supplier PDF"
+                    validatePdf={validateReceivedPdf}
+                    disabled={saving}
+                    onFileSelected={(picked) => { file = picked; extraction = null; extractionNotice = ''; }}
+                    onExtracted={applyExtractedDocument}
+                />
 
-        <div class="grid grid-cols-[minmax(0,1fr)_8.5rem] gap-2">
-            <label class="text-sm"><span class="sr-only">Supplier</span><input list="received-invoice-suppliers" placeholder="Supplier" bind:value={supplierName} onblur={() => void suggestExpense()} class="stor-field-control h-11 w-full px-3 text-base" /></label>
-            <label class="text-sm"><span class="sr-only">Amount</span><input type="text" inputmode="decimal" placeholder="Kč" bind:value={amount} class="stor-field-control h-11 w-full px-3 text-right text-base tabular-nums" /></label>
-        </div>
+                {#if extractionNotice}
+                    <p class="text-xs text-[var(--stor-muted-text)]" role="status">{extractionNotice}</p>
+                {/if}
+            </div>
+            {#if editing && !file}
+                {@const source = parseExtractionMetadata(editing.extraction_metadata)}
+                <div class="flex items-center justify-between gap-2 text-xs">
+                    <InvoiceStatusBadge status={displayStatus(editing)} />
+                    <span class="truncate text-[var(--stor-muted-text)]">{editing.invoice_number || editing.file_name}</span>
+                </div>
+                {#each source?.warnings ?? [] as warning}
+                    <Notice tone="warning">{warning.message}</Notice>
+                {/each}
+            {/if}
+            {#if formError}<Notice tone="negative" role="alert">{formError}</Notice>{/if}
+            <label class="block text-sm">Supplier
+                <input list="received-invoice-suppliers" placeholder="Supplier" bind:value={supplierName} onblur={() => void suggestExpense()} class="stor-field-control mt-1 h-11 w-full px-3 text-base" />
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+                <label class="min-w-0 text-sm">Invoice number<input placeholder="From PDF" bind:value={invoiceNumber} class="stor-field-control mt-1 h-11 w-full px-3 text-base" /></label>
+                <label class="min-w-0 text-sm">Variable symbol<input bind:value={variableSymbol} oninput={() => symbolTouched = true} class="stor-field-control mt-1 h-11 w-full px-3 text-base" /></label>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+                <label class="min-w-0 text-sm">Issued<input type="date" bind:value={issueDate} class="stor-field-control mt-1 h-11 w-full min-w-0 px-3" /></label>
+                <label class="min-w-0 text-sm">Due<input type="date" bind:value={dueDate} class="stor-field-control mt-1 h-11 w-full min-w-0 px-3" /></label>
+            </div>
 
-        {#if detailsOpen || !invoiceNumber || !dueDate}
-            <div class="grid gap-3">
-                <label class="text-sm">Invoice number<input placeholder="From the supplier PDF" bind:value={invoiceNumber} class="stor-field-control mt-1 h-11 w-full px-3 text-base" /></label>
-                <div class="grid grid-cols-2 gap-2">
-                    <label class="text-sm">Issued<input type="date" bind:value={issueDate} class="stor-field-control mt-1 h-11 w-full px-3" /></label>
-                    <label class="text-sm">Due<input type="date" bind:value={dueDate} class="stor-field-control mt-1 h-11 w-full px-3" /></label>
+            <datalist id="received-invoice-suppliers">{#each activeParties(parties) as party (party.id)}<option value={party.name}>{party.ico ? `${party.name} · IČO ${party.ico}` : party.name}</option>{/each}</datalist>
+
+            <div class="block text-sm">
+                <div class="flex items-center justify-between gap-2">
+                    <span id="received-expense-type-label">Expense type (optional)</span>
+                    {#if expenseAiEnabled}
+                        <SuggestButton label="Suggest an expense type" busy={expenseState === 'busy'} disabled={!supplierName.trim()} onclick={() => void suggestExpense(true)} />
+                    {/if}
+                </div>
+                <ChoiceChips class="mt-1.5" label="Expense type" options={allTypes ? EXPENSE_TYPES.map((type) => ({ value: type.value as string, label: type.label })) : typeChips} value={expenseType} onChange={chooseExpenseType} more={allTypes ? undefined : 'All'} onMore={() => (allTypes = true)} />
+                <div class="mt-1.5 flex min-h-5 items-center" aria-live="polite">
+                    {#if appliedExpense}
+                        <SuggestionMark
+                            kind={appliedExpense.origin.kind}
+                            reason={appliedExpense.origin.kind === 'history' ? expenseTypeHistoryReason(appliedExpense.origin.via) : ''}
+                        />
+                    {:else if offeredExpense}
+                        <SuggestionChip label={expenseTypeLabel(offeredExpense.expenseType)} onclick={() => { if (offeredExpense) { expenseTouched = true; applyExpenseSuggestion(offeredExpense); } }} />
+                    {:else if expenseState === 'none'}
+                        <span class="text-[11px] leading-4 text-[var(--stor-muted-text)]">No suggestion for this supplier.</span>
+                    {:else if expenseState === 'unavailable'}
+                        <span class="text-[11px] leading-4 text-[var(--stor-muted-text)]">Suggestions aren’t available right now.</span>
+                    {/if}
                 </div>
             </div>
-        {:else}
-            <FoldLine bind:open={detailsOpen} summary={detailsSummary} />
-        {/if}
 
-        <datalist id="received-invoice-suppliers">{#each activeParties(parties) as party (party.id)}<option value={party.name}>{party.ico ? `${party.name} · IČO ${party.ico}` : party.name}</option>{/each}</datalist>
+            <label class="block text-sm">Amount including VAT · {currency}
+                <input type="text" inputmode="decimal" placeholder="0" bind:value={amount} class="stor-field-control mt-1 h-11 w-full px-3 text-base tabular-nums" />
+            </label>
+            {#if enteredAmount > 0}
+                <div class="space-y-2 rounded-xl bg-[var(--stor-surface-muted)] p-4 text-sm tabular-nums">
+                    {#if vat != null && vat > 0}
+                        <div class="flex justify-between text-[var(--stor-muted-text)]"><span>VAT</span>{formatInvoiceAmount(vat, currency)}</div>
+                    {/if}
+                    <div class="flex justify-between font-semibold"><span>Total</span>{formatInvoiceAmount(enteredAmount, currency)}</div>
+                </div>
+            {/if}
 
-        <div class="block text-sm">
-            <div class="flex items-center justify-between gap-2">
-                <span id="received-expense-type-label">Expense type (optional)</span>
-                {#if expenseAiEnabled}
-                    <SuggestButton label="Suggest an expense type" busy={expenseState === 'busy'} disabled={!supplierName.trim()} onclick={() => void suggestExpense(true)} />
-                {/if}
-            </div>
-            <ChoiceChips class="mt-1.5" label="Expense type" options={allTypes ? EXPENSE_TYPES.map((type) => ({ value: type.value as string, label: type.label })) : typeChips} value={expenseType} onChange={chooseExpenseType} more={allTypes ? undefined : 'All'} onMore={() => (allTypes = true)} />
-            <div class="mt-1.5 flex min-h-5 items-center" aria-live="polite">
-                {#if appliedExpense}
-                    <SuggestionMark
-                        kind={appliedExpense.origin.kind}
-                        reason={appliedExpense.origin.kind === 'history' ? expenseTypeHistoryReason(appliedExpense.origin.via) : ''}
-                    />
-                {:else if offeredExpense}
-                    <SuggestionChip label={expenseTypeLabel(offeredExpense.expenseType)} onclick={() => { if (offeredExpense) { expenseTouched = true; applyExpenseSuggestion(offeredExpense); } }} />
-                {:else if expenseState === 'none'}
-                    <span class="text-[11px] leading-4 text-[var(--stor-muted-text)]">No suggestion for this supplier.</span>
-                {:else if expenseState === 'unavailable'}
-                    <span class="text-[11px] leading-4 text-[var(--stor-muted-text)]">Suggestions aren’t available right now.</span>
-                {/if}
-            </div>
-        </div>
-
-        {#if !notesOpen && !description}
-            <FoldLine bind:open={notesOpen} tone="link" summary="Description" />
-        {:else}
-            <label class="block text-sm">Description (optional)<textarea rows="2" bind:value={description} onblur={() => void suggestExpense()} class="stor-field-control mt-1 w-full px-3 py-2"></textarea></label>
-        {/if}
-
-        {#if formError}<Notice tone="negative" role="alert">{formError}</Notice>{/if}
-    </form>
+            {#if !notesOpen && !description}
+                <FoldLine bind:open={notesOpen} tone="link" summary="Description" />
+            {:else}
+                <label class="block text-sm">Description (optional)<textarea rows="2" bind:value={description} onblur={() => void suggestExpense()} class="stor-field-control mt-1 w-full px-3 py-2"></textarea></label>
+            {/if}
+        </form>
+    </div>
+    {/key}
 
     {#snippet footer()}
-        <Button variant="secondary" onclick={() => (drawerOpen = false)}>Cancel</Button>
-        <Button type="submit" form="received-invoice-form" disabled={saving}>
-            {saving ? 'Saving…' : editing ? 'Save changes' : amount.trim() ? `Save · ${amount.trim()} Kč` : 'Save received invoice'}
-        </Button>
+        {#if phone.current && hasPdf}
+            <Button variant="secondary" onclick={() => preview = !preview}>
+                <IconFile class="h-4 w-4" /> {preview ? 'Back to fields' : 'PDF'}
+            </Button>
+        {/if}
+        {#if !phone.current || !showPreview}
+            {#if reviewing && queue.length}
+                <Button variant="secondary" disabled={saving || advancing} onclick={() => void advanceReview()}>Skip</Button>
+            {:else}
+                <Button variant="secondary" disabled={saving} onclick={closeEditor}>Cancel</Button>
+            {/if}
+            <Button type="submit" form="received-invoice-form" disabled={saving || advancing || uploadWidget?.isReading()}>
+                {saving ? 'Saving…' : reviewing && complete() && queue.length ? 'Save & next' : !complete() ? 'Save for review' : editing ? 'Save changes' : 'Save received invoice'}
+            </Button>
+        {/if}
     {/snippet}
 </CommandDrawer>
 
