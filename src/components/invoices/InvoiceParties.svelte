@@ -341,7 +341,7 @@
 {#snippet partyInspectorFooter(party: InvoicePartySource)}
     <CommandOnly>
         <Button variant="ghost" size="sm" onclick={() => (removal = party)}>Remove</Button>
-        <Button size="sm" onclick={() => (editor = { mode: 'edit', party })}>Edit party</Button>
+        <Button size="sm" data-panel-row={party.id} onclick={() => (editor = { mode: 'edit', party })}>Edit party</Button>
     </CommandOnly>
 {/snippet}
 
@@ -454,6 +454,7 @@
                                 {@const entry = usage.get(party.id)}
                                 <div
                                     role="listitem"
+                                    data-panel-origin={party.id}
                                     class="group flex min-h-16 items-center gap-3 px-4 py-2.5 shadow-[inset_0_-1px_0_color-mix(in_srgb,var(--stor-border)_55%,transparent)] transition hover:bg-[var(--stor-surface-hover)] {selectedId === party.id ? 'bg-[var(--stor-accent-soft)]' : ''}"
                                 >
                                     <button

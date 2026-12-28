@@ -2,6 +2,7 @@
     const drawerId = $props.id();
     const drawerFormId0 = drawerId + "-0";
 
+    import { untrack } from "svelte";
     import { format } from "date-fns";
     import type { Invoice } from "../../data/invoices.js";
     import { CommandDrawer } from "@hearthlog/sdk/ui";
@@ -78,6 +79,7 @@
         parties = [],
         onClose,
         onSave,
+        onDraft,
         onCreateParty,
         onUpdateParty,
     }: {
@@ -90,6 +92,8 @@
         parties?: InvoiceParty[];
         onClose: () => void;
         onSave: (draft: InvoiceDraft) => Promise<void>;
+        /** What a new invoice holds so far, for its row in the list. */
+        onDraft?: (draft: InvoiceDraft) => void;
         onCreateParty?: (
             draft: InvoicePartyDraft,
         ) => Promise<{ id: string; name: string } | null>;
@@ -466,6 +470,12 @@
             ? resolveInvoiceParty(source, parties, "customer")
             : resolveDirectoryParty(parties, form.customerId), "customer");
         loadedCustomerKey = key;
+    });
+
+    $effect(() => {
+        if (!show || invoice) return;
+        const draft = $state.snapshot(form) as InvoiceDraft;
+        untrack(() => onDraft?.(draft));
     });
 
     function togglePartyEditor(type: PartySide) {

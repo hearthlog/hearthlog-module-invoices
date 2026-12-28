@@ -202,6 +202,19 @@
     .stor-ledger[data-has-type='true'] { --ledger-tracks: minmax(0, 1fr) 90px 108px 96px 116px 118px 130px; }
 }
 
+/* The month's name covers the top of the list. */
+.stor-inv-scroll.stor-ledger { scroll-padding-top: 54px; }
+/* The row the side panel grows from shows itself in the part the panel leaves free: who, when, how much, which state. */
+.stor-ledger .stor-inv-row[data-stor-joined] { --ledger-tracks: minmax(0, 1fr) fit-content(44%); }
+.stor-ledger .stor-inv-row[data-stor-joined] :is(.stor-inv-issued, .stor-inv-due, .stor-inv-state, .stor-inv-type, .stor-inv-net) { display: none; }
+.stor-ledger .stor-inv-row[data-stor-joined] .stor-inv-under { display: block; }
+.stor-ledger .stor-inv-row[data-stor-joined] .stor-inv-inline { display: inline; }
+
+/* The invoice being added. */
+.stor-inv-row[data-draft] { pointer-events: none; }
+.stor-inv-row[data-draft] .stor-monogram:has(svg) { background: none; box-shadow: inset 0 0 0 1.5px var(--stor-field-line); color: var(--stor-muted-text); }
+.stor-inv-row[data-draft]:has(.stor-monogram svg) .stor-inv-party { color: var(--stor-faint-text); }
+
 /* Party monogram tile */
 .stor-monogram {
     display: grid;
