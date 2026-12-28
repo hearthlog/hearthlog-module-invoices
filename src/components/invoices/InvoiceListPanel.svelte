@@ -10,6 +10,8 @@
         revision,
         loading,
         selectedId,
+        draft = null,
+        adding = false,
         onSelect,
         onEdit,
         onClone,
@@ -24,6 +26,9 @@
         revision: number;
         loading: boolean;
         selectedId: string | null;
+        /** The invoice being added, and whether its form is still open. */
+        draft?: InvoiceListRow | null;
+        adding?: boolean;
         onSelect: (row: InvoiceListRow) => void;
         onEdit: (row: InvoiceListRow) => void;
         onClone: (row: InvoiceListRow) => void;
@@ -67,6 +72,8 @@
     {loading}
     tableLabel="Invoices"
     activeId={selectedId}
+    {draft}
+    {adding}
     partyLabel="Customer"
     statusOptions={[
         { value: 'all', label: 'All statuses' },

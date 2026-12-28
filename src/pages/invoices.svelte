@@ -192,6 +192,47 @@
     let editingInvoice = $state<Invoice | null>(null);
     let cloningInvoice = $state<Invoice | null>(null);
 
+    // A new invoice has its row from the start, at the top of its month, and the side panel grows from it. Phones have a sheet.
+    const desktop = new MediaQuery("min-width: 1024px");
+    let newInvoiceId = $state("");
+    let invoiceDraft = $state.raw<InvoiceDraft | null>(null);
+    const adding = $derived(isAddingInvoice || isImportingInvoice || cloningInvoice !== null);
+    /** Set while a saved invoice's own row is still being read, so its place does not close up. */
+    let landing = $state(false);
+    /** The last whole issue date: the field is empty or in year 2 for a moment while a date is typed. */
+    let typedIssued = "";
+    const draftRow = $derived.by<InvoiceListRow | null>(() => {
+        if (!desktop.current || !(adding || landing)) return null;
+        const items = invoiceDraft?.items ?? [];
+        const cents = (vat: boolean) => Math.round(items.reduce((sum, item) =>
+            sum + (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0) * (vat ? 1 + (Number(item.vatRate) || 0) / 100 : 1), 0) * 100) / 100;
+        if (!invoiceDraft) typedIssued = today;
+        else if (invoiceDraft.issueDate >= "1900") typedIssued = invoiceDraft.issueDate;
+        const issued = typedIssued;
+        return {
+            id: newInvoiceId,
+            invoiceNumber: invoiceDraft?.invoiceNumber ?? "",
+            party: parties.find((party) => party.id === invoiceDraft?.customerId)?.name ?? "",
+            issued,
+            due: invoiceDraft ? invoiceDueDate(issued, Number(invoiceDraft.paymentTermDays)) : "",
+            taxPoint: invoiceDraft?.taxPointDate ?? "",
+            beforeVat: cents(false),
+            afterVat: cents(true),
+            currency: "CZK",
+            status: isImportingInvoice ? "sent" : "draft",
+            documentState: invoiceDraft?.documentState ?? "draft",
+            storageStatus: null,
+            expenseType: "",
+            paidAt: "",
+        };
+    });
+
+    function beginDraft(): void {
+        landing = false;
+        invoiceDraft = null;
+        newInvoiceId = crypto.randomUUID();
+    }
+
     let showConfirmDialog = $state(false);
     let confirmTitle = $state('Delete invoice?');
     let confirmMessage = $state("");
@@ -212,7 +253,7 @@
         if (duplicateMatches.length && !(await promptDuplicate(duplicateMatches))) return;
 
         const amount = draft.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-        const invoiceId = editingInvoice?.id ?? crypto.randomUUID();
+        const invoiceId = editingInvoice?.id ?? newInvoiceId;
         const dueDate = invoiceDueDate(draft.issueDate, draft.paymentTermDays);
         const documentFields = {
             document_state: draft.documentState,
@@ -299,6 +340,8 @@
                     },
                 });
 
+                landing = true;
+                setTimeout(() => { landing = false; }, 2000);
                 await invalidate("app:invoices");
                 isAddingInvoice = false;
                 isImportingInvoice = false;
@@ -306,6 +349,7 @@
                 if (attachment) void runIssuedFileUploads();
                 notify.success(attachment ? "Invoice imported" : wasClone ? "Invoice cloned" : "Invoice created");
             } catch (error) {
+                newInvoiceId = crypto.randomUUID();
                 for (const scope of queuedScopes) await discardQueuedIssuedFile(scope);
                 throw error;
             }
@@ -469,6 +513,7 @@
         isAddingInvoice = false;
         isImportingInvoice = false;
         editingInvoice = null;
+        beginDraft();
         cloningInvoice = invoice;
     }
 
@@ -569,7 +614,7 @@
         if (resource.loading || !browser) return;
         if (page.url.searchParams.get("newInvoice") !== "1") return;
         if (handledNewInvoiceUrl === page.url.href) return;
-        if (!runCommandAction(() => (isAddingInvoice = true))) return;
+        if (!runCommandAction(startNewInvoice)) return;
         handledNewInvoiceUrl = page.url.href;
         const nextUrl = new URL(page.url);
         nextUrl.searchParams.delete("newInvoice");
@@ -581,11 +626,13 @@
     });
 
     function startNewInvoice(): void {
+        beginDraft();
         isImportingInvoice = false;
         isAddingInvoice = true;
     }
 
     function startImportInvoice(): void {
+        beginDraft();
         isAddingInvoice = false;
         isImportingInvoice = true;
     }
@@ -662,6 +709,8 @@
                         revision={resource.revision}
                         loading={resource.loading}
                         selectedId={selectedInvoiceId}
+                        draft={draftRow}
+                        {adding}
                         onSelect={selectInvoice}
                         onEdit={(row) => void startEditRow(row)}
                         onClone={(row) => void startCloneRow(row)}
@@ -809,6 +858,7 @@
     {parties}
     onClose={closeInvoiceDrawer}
     onSave={saveInvoice}
+    onDraft={(draft) => (invoiceDraft = draft)}
     onCreateParty={createParty}
     onUpdateParty={updateParty}
 />

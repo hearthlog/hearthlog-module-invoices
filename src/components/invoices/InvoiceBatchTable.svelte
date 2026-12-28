@@ -16,6 +16,7 @@
     import IconArrowDown from '~icons/mdi/arrow-down';
     import IconArrowUp from '~icons/mdi/arrow-up';
     import IconClose from '~icons/mdi/close';
+    import IconPlus from '~icons/mdi/plus';
     import IconFilter from '~icons/mdi/filter-variant';
     import { queryDatabase } from '@hearthlog/sdk/data';
     import type {
@@ -53,6 +54,8 @@
         revision = 0,
         tableLabel,
         activeId = null,
+        draft = null,
+        adding = false,
         partyLabel,
         statusOptions,
         loading = false,
@@ -76,6 +79,10 @@
         revision?: number;
         tableLabel: string;
         activeId?: string | null;
+        /** A new row at the top of its month, whatever the filters and the page show. */
+        draft?: InvoiceListRow | null;
+        /** Its form is open, so the side panel grows from its row. */
+        adding?: boolean;
         partyLabel: string;
         statusOptions: Array<{ value: string; label: string }>;
         loading?: boolean;
@@ -272,7 +279,7 @@
     const taxPointDates = $derived(queryResult?.taxPointDates ?? []);
 
     /** Under the Issued sort the page reads by month; any other sort stays one flat run. */
-    const rowGroups = $derived.by(() => {
+    const savedGroups = $derived.by(() => {
         if (currentSort.id !== 'issued') return [{ key: 'all', title: '', rows: visibleRows }];
         const groups: Array<{ key: string; title: string; rows: InvoiceListRow[] }> = [];
         for (const row of visibleRows) {
@@ -290,6 +297,22 @@
             group.rows.push(row);
         }
         return groups;
+    });
+
+    function monthName(key: string): string {
+        return new Date(`${key}-01T12:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    }
+
+    /** With the invoice being added, until its saved row is here. */
+    const rowGroups = $derived.by(() => {
+        if (!draft || visibleRows.some((row) => row.id === draft.id)) return savedGroups;
+        const key = currentSort.id === 'issued' ? draft.issued.slice(0, 7) || 'none' : 'all';
+        if (savedGroups.some((group) => group.key === key)) {
+            return savedGroups.map((group) => (group.key === key ? { ...group, rows: [draft, ...group.rows] } : group));
+        }
+        const group = { key, title: key === 'all' ? '' : key === 'none' ? 'No issue date' : monthName(key), rows: [draft] };
+        const next = savedGroups.findIndex((item) => currentSort.desc ? item.key < key : item.key > key);
+        return savedGroups.toSpliced(next < 0 ? savedGroups.length : next, 0, group);
     });
 
     function isRowSelected(id: string): boolean {
@@ -737,7 +760,7 @@
             Could not load invoices.
             <button type="button" class="font-semibold underline" onclick={() => (queryNonce += 1)}>Retry</button>
         </div>
-    {:else if visibleRows.length === 0}
+    {:else if visibleRows.length === 0 && !draft}
         <div class="p-6">
             <EmptyState
                 title={noneMatch ? 'No invoices match these filters' : emptyTitle}
@@ -768,11 +791,11 @@
         {/snippet}
 
         {#each rowGroups as group (group.key)}
-            {@const totals = ledgerSummary(group.rows, pageCount === 1)}
+            {@const totals = ledgerSummary(group.rows.filter((row) => row !== draft), pageCount === 1)}
             {#if group.title}
                 <div class="stor-inv-month">
                     <h2 class="stor-title-2">{group.title}</h2>
-                    <span class="stor-inv-count">{group.rows.length}</span>
+                    <span class="stor-inv-count">{group.rows.filter((row) => row !== draft).length}</span>
                     {#if totals}
                         <div class="stor-inv-progress">
                             {#if totals.share !== null && statusFilter === 'all'}
@@ -810,23 +833,25 @@
                     {@const active = activeId === row.id}
                     {@const rel = row.status === 'review' || row.status === 'draft' ? null : dueRelative(row.due, today, row.status)}
                     {@const when = row.paidAt && row.status === 'paid' ? 'Paid ' + ledgerDate(row.paidAt, group.key) : rel?.text}
-                    <div role="listitem" class="stor-inv-row" data-invoice-row={row.id}
+                    {@const drafted = row === draft}
+                    <div role="listitem" class="stor-inv-row" data-invoice-row={row.id} data-panel-origin={row.id}
+                        data-panel-draft={adding && row.id === draft?.id ? row.issued || 'none' : undefined} data-draft={drafted || undefined} aria-hidden={drafted || undefined}
                         data-selected={selected} data-active={active}>
                         <span class="stor-inv-select">
                             <span class="stor-monogram" style:--party={ledgerTone(row.party)} aria-hidden="true">
-                                {partyInitials(row.party || row.invoiceNumber) || '·'}
+                                {#if drafted && !row.party}<IconPlus class="h-4 w-4" />{:else}{partyInitials(row.party || row.invoiceNumber) || '·'}{/if}
                             </span>
-                            <input type="checkbox" data-row-check aria-label={`Select invoice ${row.invoiceNumber}`}
-                                checked={selected} onchange={() => toggleRow(row.id)} />
+                            {#if !drafted}<input type="checkbox" data-row-check aria-label={`Select invoice ${row.invoiceNumber}`}
+                                checked={selected} onchange={() => toggleRow(row.id)} />{/if}
                         </span>
-                        <button type="button" class="stor-inv-open" data-invoice-open={row.id}
+                        <button type="button" class="stor-inv-open" tabindex={drafted ? -1 : undefined} data-invoice-open={row.id}
                             aria-current={active ? 'true' : undefined}
                             aria-label={`View ${direction === 'received' ? 'received ' : ''}invoice ${row.invoiceNumber}, ${row.party}, ${row.status}, ${money(row.afterVat, row.currency)}`}
                             onclick={() => onSelect(row)}>
                             <span class="min-w-0">
-                                <span class="block truncate text-sm font-medium">{row.party || row.invoiceNumber}</span>
+                                <span class="stor-inv-party block truncate text-sm font-medium">{row.party || (drafted ? 'New invoice' : row.invoiceNumber)}</span>
                                 <span class="stor-inv-meta">
-                                    {row.party ? row.invoiceNumber : 'No ' + partyLabel.toLocaleLowerCase()}
+                                    {row.party || (drafted && row.invoiceNumber) ? row.invoiceNumber : 'No ' + partyLabel.toLocaleLowerCase()}
                                     <span class="stor-inv-inline" class:late={rel?.late}> · {when || ledgerDate(row.due || row.issued, group.key)}</span>
                                 </span>
                                 {#if row.storageStatus !== null && storageLabel && row.storageStatus !== 'uploaded'}
@@ -846,7 +871,7 @@
                                 <span class="stor-inv-under">{@render statusBadge(row)}</span>
                             </span>
                         </button>
-                        <div class="stor-inv-actions">{@render actions(row)}</div>
+                        <div class="stor-inv-actions">{#if !drafted}{@render actions(row)}{/if}</div>
                     </div>
                 {/each}
             </div>
